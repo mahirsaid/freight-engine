@@ -1,0 +1,18 @@
+[package]
+name = "payment-server"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { workspace = true }
+payment-adapters = { path = "../payment-adapters" }
+payment-api = { path = "../payment-api" }
+payment-domain = { path = "../payment-domain" }
+reqwest = { workspace = true }
+sqlx = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

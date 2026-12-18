@@ -1,0 +1,12 @@
+[package]
+name = "partner-index"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+freight-domain = { path = "../freight-domain" }
+serde = { workspace = true }
+thiserror = { workspace = true }

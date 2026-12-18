@@ -1,0 +1,20 @@
+[package]
+name = "freight-server"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { workspace = true }
+freight-adapters = { path = "../freight-adapters" }
+freight-api = { path = "../freight-api" }
+freight-domain = { path = "../freight-domain" }
+reqwest = { workspace = true }
+site-eval = { path = "../site-eval" }
+sqlx = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+freight-worker = { path = "../freight-worker" }

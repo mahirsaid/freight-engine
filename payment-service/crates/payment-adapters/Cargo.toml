@@ -1,0 +1,16 @@
+[package]
+name = "payment-adapters"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+payment-core = { path = "../payment-core" }
+payment-domain = { path = "../payment-domain" }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true }
+uuid = { workspace = true }

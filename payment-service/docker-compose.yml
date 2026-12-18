@@ -1,0 +1,22 @@
+services:
+  payment-postgres:
+    image: postgres:17
+    container_name: payment_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: payment_admin
+      POSTGRES_PASSWORD: local_dev_pay_admin_change_me
+      POSTGRES_DB: payment_ledger
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - payment_pg_data:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U payment_admin -d payment_ledger"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  payment_pg_data:

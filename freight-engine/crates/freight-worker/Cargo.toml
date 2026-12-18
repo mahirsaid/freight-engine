@@ -1,0 +1,18 @@
+[package]
+name = "freight-worker"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+freight-domain = { path = "../freight-domain" }
+freight-orchestrator = { path = "../freight-orchestrator" }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

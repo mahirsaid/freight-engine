@@ -1,0 +1,21 @@
+[package]
+name = "freight-adapters"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+carrier-gateway = { path = "../carrier-gateway" }
+freight-api = { path = "../freight-api" }
+freight-domain = { path = "../freight-domain" }
+freight-orchestrator = { path = "../freight-orchestrator" }
+partner-index = { path = "../partner-index" }
+serde_json = { workspace = true }
+site-eval = { path = "../site-eval" }
+sqlx = { workspace = true }
+uuid = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+freight-worker = { path = "../freight-worker" }

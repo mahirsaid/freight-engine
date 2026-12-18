@@ -1,0 +1,19 @@
+[package]
+name = "freight-orchestrator"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+carrier-gateway = { path = "../carrier-gateway" }
+freight-domain = { path = "../freight-domain" }
+freight-physics = { path = "../freight-physics" }
+partner-index = { path = "../partner-index" }
+serde = { workspace = true }
+site-eval = { path = "../site-eval" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

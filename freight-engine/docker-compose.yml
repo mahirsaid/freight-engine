@@ -1,0 +1,32 @@
+services:
+  postgres:
+    image: postgis/postgis:17-3.5
+    container_name: freight_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: freight_admin
+      POSTGRES_PASSWORD: local_dev_admin_change_me
+      POSTGRES_DB: freight_engine
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - freight_pg_data:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U freight_admin -d freight_engine"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  db-monitor:
+    image: adminer:4
+    container_name: freight_db_monitor
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8081:8080"
+
+volumes:
+  freight_pg_data:

@@ -1,0 +1,25 @@
+[package]
+name = "freight-api"
+edition.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { workspace = true }
+carrier-gateway = { path = "../carrier-gateway" }
+freight-domain = { path = "../freight-domain" }
+freight-orchestrator = { path = "../freight-orchestrator" }
+freight-physics = { path = "../freight-physics" }
+hmac = { workspace = true }
+partner-index = { path = "../partner-index" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+site-eval = { path = "../site-eval" }
+subtle = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+freight-worker = { path = "../freight-worker" }
