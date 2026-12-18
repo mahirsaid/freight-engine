@@ -4,16 +4,16 @@ services:
     container_name: payment_postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: payment_admin
-      POSTGRES_PASSWORD: local_dev_pay_admin_change_me
-      POSTGRES_DB: payment_ledger
+      POSTGRES_USER: ${POSTGRES_USER:-payment_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-payment_ledger}
     ports:
       - "127.0.0.1:5433:5432"
     volumes:
       - payment_pg_data:/var/lib/postgresql/data
       - ./migrations:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U payment_admin -d payment_ledger"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-payment_admin} -d ${POSTGRES_DB:-payment_ledger}"]
       interval: 5s
       timeout: 5s
       retries: 5
