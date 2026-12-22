@@ -4,3 +4,5 @@
 docker-compose.override.yml
 HANDOFF*.md
 DIAGRAMS*.md
+local-dev/
+notes.txt
