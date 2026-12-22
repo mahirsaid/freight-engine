@@ -1,5 +1,6 @@
 
 "use client";
+import SettingsBlueprint from "@/components/SettingsBlueprint";
 import OverrideForms, { buildSiteOverridePayload } from "@/components/OverrideForms";
 import type { ConstructionOverride, GateOverride } from "@/types/freight";
 import TrackingPanel from "@/components/TrackingPanel";
@@ -877,6 +878,7 @@ gate_override: useGateOverride ? gateOverride : null,
                 </table>
               </div>
             </section>
+            <SettingsBlueprint />
           </div>
         )}
       </main>
