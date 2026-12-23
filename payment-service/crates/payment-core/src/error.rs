@@ -10,6 +10,9 @@ pub enum PaymentCoreError {
     #[error("payment {payment_id} not found")]
     NotFound { payment_id: PaymentId },
 
+    #[error("tax calculation error: {0}")]
+    Tax(#[from] TaxError),
+    
     #[error("idempotency key '{key}' reused with mismatched request fingerprint")]
     IdempotencyConflict { key: String },
 
@@ -27,4 +30,15 @@ pub enum PaymentCoreError {
 
     #[error("tax calculation unavailable: {detail}")]
     TaxUnavailable { detail: String },
+}
+#[derive(Debug, Error)]
+pub enum TaxError {
+    #[error("invalid tax request: {detail}")]
+    InvalidInput { detail: String },
+
+    #[error("tax provider rejected request: {code} - {message}")]
+    Rejected { code: String, message: String },
+
+    #[error("tax provider unavailable: {detail}")]
+    Unavailable { detail: String },
 }

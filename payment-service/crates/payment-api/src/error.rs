@@ -36,6 +36,7 @@ impl IntoResponse for PaymentApiError {
                 self.to_string(),
             ),
             Self::Core(err) => match err {
+                
                 PaymentCoreError::Domain(domain_err) => {
                     let c = match domain_err {
                         PaymentDomainError::InvalidAmount { .. } => "INVALID_AMOUNT",
@@ -46,6 +47,7 @@ impl IntoResponse for PaymentApiError {
                     };
                     (StatusCode::UNPROCESSABLE_ENTITY, c, domain_err.to_string())
                 }
+                
                 PaymentCoreError::NotFound { .. } => {
                     (StatusCode::NOT_FOUND, "PAYMENT_NOT_FOUND", err.to_string())
                 }
@@ -64,6 +66,28 @@ impl IntoResponse for PaymentApiError {
                     "PAYMENT_SERVICE_UNAVAILABLE",
                     String::from("payment backend temporarily unavailable"),
                 ),
+                PaymentCoreError::ProcessorUnavailable { .. }
+                | PaymentCoreError::LedgerFailure { .. }
+                | PaymentCoreError::TaxUnavailable { .. } => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PAYMENT_SERVICE_UNAVAILABLE",
+                    String::from("payment backend temporarily unavailable"),
+                ),
+                PaymentCoreError::Tax(tax_err) => match tax_err {
+                    payment_core::error::TaxError::InvalidInput { detail } => {
+                        (StatusCode::BAD_REQUEST, "TAX_INVALID_INPUT", detail.clone())
+                    }
+                    payment_core::error::TaxError::Rejected { code, message } => (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "TAX_REJECTED",
+                        format!("{code}: {message}"),
+                    ),
+                    payment_core::error::TaxError::Unavailable { detail } => (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "TAX_UNAVAILABLE",
+                        detail.clone(),
+                    ),
+                },
             },
         };
 

@@ -7,6 +7,7 @@ version.workspace = true
 workspace = true
 
 [dependencies]
+async-trait = "0.1.92"
 payment-core = { path = "../payment-core" }
 payment-domain = { path = "../payment-domain" }
 reqwest = { workspace = true }

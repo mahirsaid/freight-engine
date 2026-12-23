@@ -1,14 +1,65 @@
 use std::future::Future;
-
+use async_trait::async_trait;
 use payment_domain::ids::{OrderId, PaymentId};
 use payment_domain::model::{
-    AuthorizeCommand, PaymentRecord, ProcessorKind, TaxBreakdown, TaxQuoteInput,
+    AuthorizeCommand, PaymentRecord, ProcessorKind
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::PaymentCoreError;
+use crate::error::TaxError;
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaxJurisdiction {
+    pub country_code: String,
+    pub region_code: String,
+    pub postal_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExemptionHook {
+    pub resale_cert_ref: Option<String>,
+    pub entity_use_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaxQuoteRequest {
+    pub idempotency_key: String,
+    pub subtotal_cents: i64,
+    pub currency: String,
+    pub jurisdiction: TaxJurisdiction,
+    pub exemption: Option<ExemptionHook>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaxLineBreakdown {
+    pub label: String,
+    pub amount_cents: i64,
+    pub jurisdiction_code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaxQuoteResult {
+    pub tax_total_cents: i64,
+    pub fee_total_cents: i64,
+    pub exemption_applied: bool,
+    pub provider_ref: String,
+    pub breakdown: Vec<TaxLineBreakdown>,
+}
+
+#[async_trait]
+pub trait TaxAndFeePort: Send + Sync {
+    async fn calculate_tax_and_fees(
+        &self,
+        req: &TaxQuoteRequest,
+    ) -> Result<TaxQuoteResult, TaxError>;
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessorAuthReceipt {
     pub processor: ProcessorKind,
@@ -40,12 +91,7 @@ pub trait PaymentProcessorPort: Send + Sync {
     ) -> impl Future<Output = Result<(), PaymentCoreError>> + Send;
 }
 
-pub trait TaxAndFeePort: Send + Sync {
-    fn calculate_tax_and_fees(
-        &self,
-        input: &TaxQuoteInput,
-    ) -> impl Future<Output = Result<TaxBreakdown, PaymentCoreError>> + Send;
-}
+
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdempotencyRecord {
