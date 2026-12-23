@@ -1,6 +1,5 @@
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::state::OperationalSettings;
 use axum::body::Bytes;
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -18,6 +17,8 @@ use freight_worker::jobs::{OutboxJobPayload, OutboxStorePort};
 use serde::{Deserialize, Serialize};
 use site_eval::port::DestinationAddress;
 use site_eval::qualifier::QualificationRequest;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
 
 use crate::error::ApiError;
@@ -51,11 +52,47 @@ pub fn build_router<P: FreightPorts>(state: Arc<AppState<P>>) -> Router {
         .route("/quotes", post(handle_quotes::<P>))
         .route("/shipments/checkout", post(handle_checkout::<P>))
         .route("/webhooks/tracking", post(handle_tracking_webhook::<P>))
+        .route(
+            "/ops/settings",
+            get(get_ops_settings::<P>).put(update_ops_settings::<P>),
+        )
         .layer(from_fn_with_state(limit_cfg, protect_traffic))
         .with_state(state)
 }
 async fn health_check() -> StatusCode {
     StatusCode::OK
+}
+async fn get_ops_settings<P: FreightPorts>(
+    State(state): State<Arc<AppState<P>>>,
+) -> Result<Json<OperationalSettings>, ApiError> {
+    let settings = state
+        .ops_settings_store
+        .get()
+        .await
+        .map_err(|detail| ApiError::SettingsStoreFailure { detail })?;
+    Ok(Json(settings))
+}
+async fn update_ops_settings<P: FreightPorts>(
+    State(state): State<Arc<AppState<P>>>,
+    Json(payload): Json<OperationalSettings>,
+) -> Result<Json<OperationalSettings>, ApiError> {
+    if !(5..=120).contains(&payload.quote_ttl_minutes) {
+        return Err(ApiError::BadPayload {
+            detail: String::from("quoteTtlMinutes must be between 5 and 120"),
+        });
+    }
+    if !(500..=15000).contains(&payload.ltl_to_flatbed_cutoff_lbs) {
+        return Err(ApiError::BadPayload {
+            detail: String::from("ltlToFlatbedCutoffLbs must be between 500 and 15000"),
+        });
+    }
+
+    let saved = state
+        .ops_settings_store
+        .update(&payload)
+        .await
+        .map_err(|detail| ApiError::SettingsStoreFailure { detail })?;
+    Ok(Json(saved))
 }
 
 async fn protect_traffic(
@@ -88,9 +125,7 @@ async fn protect_traffic(
 async fn handle_qualify<P: FreightPorts>(
     State(state): State<Arc<AppState<P>>>,
     Json(body): Json<QualifyHttpRequest>,
-) -> Result<Json<SiteVerdict>, ApiError> 
-
-{
+) -> Result<Json<SiteVerdict>, ApiError> {
     let verdict = qualify_destination(&state.geo, &body.address, &body.qualification).await?;
     Ok(Json(verdict))
 }
@@ -98,9 +133,7 @@ async fn handle_qualify<P: FreightPorts>(
 async fn handle_quotes<P: FreightPorts>(
     State(state): State<Arc<AppState<P>>>,
     Json(body): Json<QuoteFlowRequest>,
-) -> Result<Json<QuoteOutcome>, ApiError>
-
-{
+) -> Result<Json<QuoteOutcome>, ApiError> {
     let now = current_unix_secs();
     let outcome = generate_locked_quotes(
         &state.geo,
@@ -118,9 +151,7 @@ async fn handle_quotes<P: FreightPorts>(
 async fn handle_checkout<P: FreightPorts>(
     State(state): State<Arc<AppState<P>>>,
     Json(body): Json<CheckoutRequest>,
-) -> Result<Json<CheckoutOutcome>, ApiError> 
-
-{
+) -> Result<Json<CheckoutOutcome>, ApiError> {
     let now = current_unix_secs();
     let outcome = execute_checkout(
         &state.quote_store,
@@ -130,31 +161,29 @@ async fn handle_checkout<P: FreightPorts>(
         now,
     )
     .await?;
-   if let CheckoutOutcome::DispatchedCapturePending { ref shipment, .. } = outcome {
-    let job = OutboxJobPayload::RetryPaymentCapture {
-        payment_id: shipment.payment_id,
-        order_id: shipment.order_id,
-        idempotency_key: format!("cap:{}", body.idempotency_key),
-    };
-    if let Err(err) = state.outbox.enqueue(&job, now).await {
-        tracing::error!(
-            order_id = %shipment.order_id,
-            payment_id = %shipment.payment_id,
-            error = %err,
-            "failed to enqueue capture retry job"
-        );
+    if let CheckoutOutcome::DispatchedCapturePending { ref shipment, .. } = outcome {
+        let job = OutboxJobPayload::RetryPaymentCapture {
+            payment_id: shipment.payment_id,
+            order_id: shipment.order_id,
+            idempotency_key: format!("cap:{}", body.idempotency_key),
+        };
+        if let Err(err) = state.outbox.enqueue(&job, now).await {
+            tracing::error!(
+                order_id = %shipment.order_id,
+                payment_id = %shipment.payment_id,
+                error = %err,
+                "failed to enqueue capture retry job"
+            );
+        }
     }
-}
 
-Ok(Json(outcome))
+    Ok(Json(outcome))
 }
 async fn handle_tracking_webhook<P: FreightPorts>(
     State(state): State<Arc<AppState<P>>>,
     headers: HeaderMap,
     raw_body: Bytes,
-) -> Result<(StatusCode, Json<WebhookAck>), ApiError> 
-
-{
+) -> Result<(StatusCode, Json<WebhookAck>), ApiError> {
     let ts_header = headers
         .get("x-webhook-timestamp")
         .and_then(|v| v.to_str().ok());
@@ -212,6 +241,7 @@ async fn handle_tracking_webhook<P: FreightPorts>(
 
     Ok((StatusCode::ACCEPTED, Json(WebhookAck { accepted_commands })))
 }
+
 fn current_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

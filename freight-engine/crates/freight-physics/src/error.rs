@@ -13,9 +13,7 @@ pub enum PhysicsError {
     #[error("weight calculation overflowed for cart line {line_id}")]
     WeightOverflow { line_id: u32 },
 
-    #[error(
-        "cart line {line_id} has unsafe packaging ({packaging:?}) for cargo form ({form:?})"
-    )]
+    #[error("cart line {line_id} has unsafe packaging ({packaging:?}) for cargo form ({form:?})")]
     IncompatiblePackaging {
         line_id: u32,
         form: CargoForm,

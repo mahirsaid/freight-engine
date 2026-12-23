@@ -16,7 +16,7 @@ pub struct GeoCachePolicy {
 impl GeoCachePolicy {
     pub const STANDARD: Self = Self {
         structural_ttl_secs: 14 * 24 * 60 * 60, // 14 days for RDI / OSM / HOA
-        seasonal_ttl_secs: 12 * 60 * 60,       // 12 hours when frost-law restrictions apply
+        seasonal_ttl_secs: 12 * 60 * 60,        // 12 hours when frost-law restrictions apply
     };
 
     #[must_use]
@@ -75,7 +75,7 @@ where
         address.validate()?;
         let now = current_unix_secs();
 
-       let cached = self
+        let cached = self
             .cache
             .get_cached(address, trailer_ft)
             .await

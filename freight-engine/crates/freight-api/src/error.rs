@@ -15,7 +15,8 @@ pub enum ApiError {
 
     #[error(transparent)]
     Carrier(#[from] CarrierError),
-
+    #[error("ops settings store error: {detail}")]
+    SettingsStoreFailure { detail: String },
     #[error("webhook verification failed: {reason}")]
     UnauthorizedWebhook { reason: &'static str },
 
@@ -52,9 +53,11 @@ impl IntoResponse for ApiError {
                     (StatusCode::UNPROCESSABLE_ENTITY, c, err.to_string())
                 }
                 OrchestratorError::Site(err) => match err {
-                    SiteError::InvalidAddress { .. } => {
-                        (StatusCode::UNPROCESSABLE_ENTITY, "INVALID_ADDRESS", err.to_string())
-                    }
+                    SiteError::InvalidAddress { .. } => (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "INVALID_ADDRESS",
+                        err.to_string(),
+                    ),
                     SiteError::UpstreamUnavailable { .. } | SiteError::CacheFailure { .. } => (
                         StatusCode::SERVICE_UNAVAILABLE,
                         "SITE_EVAL_UNAVAILABLE",
@@ -63,9 +66,11 @@ impl IntoResponse for ApiError {
                 },
                 OrchestratorError::Carrier(err) => map_carrier_error(err),
                 OrchestratorError::Payment(err) => match err {
-                    PaymentClientError::Declined { .. } => {
-                        (StatusCode::PAYMENT_REQUIRED, "PAYMENT_DECLINED", err.to_string())
-                    }
+                    PaymentClientError::Declined { .. } => (
+                        StatusCode::PAYMENT_REQUIRED,
+                        "PAYMENT_DECLINED",
+                        err.to_string(),
+                    ),
                     PaymentClientError::Unavailable { .. } => (
                         StatusCode::SERVICE_UNAVAILABLE,
                         "PAYMENT_SERVICE_UNAVAILABLE",
@@ -83,6 +88,11 @@ impl IntoResponse for ApiError {
                     ),
                 },
             },
+            Self::SettingsStoreFailure { .. } => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "SETTINGS_STORE_UNAVAILABLE",
+                String::from("operational settings store temporarily unavailable"),
+            ),
             Self::Carrier(err) => map_carrier_error(err),
             Self::UnauthorizedWebhook { reason } => (
                 StatusCode::UNAUTHORIZED,

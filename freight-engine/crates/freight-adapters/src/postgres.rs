@@ -1,5 +1,9 @@
+//use async_trait::async_trait;
+use std::future::Future;
+ use std::pin::Pin;
 use freight_api::error::ApiError;
 use freight_api::security::WebhookLedgerPort;
+use freight_api::state::{FeatureToggles, OperationalSettings, OpsSettingsStore};
 use freight_domain::ids::{OrderId, PartnerId, QuoteId, ShipmentId};
 use freight_orchestrator::error::QuoteStoreError;
 use freight_orchestrator::ports::{LockedQuoteSnapshot, QuoteStorePort};
@@ -7,6 +11,11 @@ use partner_index::error::PartnerError;
 use partner_index::lookup::{
     PartnerCandidate, PartnerQueryPort, PartnerSearchQuery, UnloadCapability,
 };
+use crate::http::ProviderEndpoint;
+use crate::provider_crypto::{validate_provider_url, ProviderCipher, ProviderCryptoError};
+use freight_api::security::RedactedSecret;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
 use freight_domain::checkout::OrderCommand;
 use freight_worker::error::WorkerError;
 use freight_worker::jobs::{
@@ -18,6 +27,8 @@ use site_eval::error::SiteError;
 use site_eval::port::{DestinationAddress, RawGeoSignals};
 use sqlx::types::Json;
 use sqlx::{PgPool, Row};
+
+//use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -121,7 +132,10 @@ impl QuoteStorePort for PgQuoteStore {
         Ok(())
     }
 
-    async fn load_snapshot(&self, quote_id: QuoteId) -> Result<LockedQuoteSnapshot, QuoteStoreError> {
+    async fn load_snapshot(
+        &self,
+        quote_id: QuoteId,
+    ) -> Result<LockedQuoteSnapshot, QuoteStoreError> {
         let row = sqlx::query("SELECT snapshot_json FROM quote_snapshots WHERE quote_id = $1")
             .bind(quote_id.0)
             .fetch_optional(&self.pool)
@@ -238,10 +252,11 @@ impl PartnerQueryPort for PgPartnerIndex {
                         detail: err.to_string(),
                     })?;
             let estimated_base_fee_cents: i64 =
-                row.try_get("estimated_base_fee_cents")
-                    .map_err(|err| PartnerError::LookupFailed {
+                row.try_get("estimated_base_fee_cents").map_err(|err| {
+                    PartnerError::LookupFailed {
                         detail: err.to_string(),
-                    })?;
+                    }
+                })?;
             let verified_insurance: bool =
                 row.try_get("verified_insurance")
                     .map_err(|err| PartnerError::LookupFailed {
@@ -396,11 +411,11 @@ impl OutboxStorePort for PgOutboxStore {
 
         let mut jobs = Vec::with_capacity(rows.len());
         for row in rows {
-            let job_id: Uuid =
-                row.try_get("job_id")
-                    .map_err(|err| WorkerError::StoreFailure {
-                        detail: err.to_string(),
-                    })?;
+            let job_id: Uuid = row
+                .try_get("job_id")
+                .map_err(|err| WorkerError::StoreFailure {
+                    detail: err.to_string(),
+                })?;
             let payload: Json<OutboxJobPayload> =
                 row.try_get("payload_json")
                     .map_err(|err| WorkerError::StoreFailure {
@@ -502,5 +517,309 @@ impl GateAccessPort for PgGateAccessStore {
         })?;
 
         Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct PgOpsSettingsStore {
+    pool: PgPool,
+}
+
+impl PgOpsSettingsStore {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+impl OpsSettingsStore for PgOpsSettingsStore {
+    fn get<'a>(
+        &'a self,
+    ) -> Pin<Box<dyn Future<Output = Result<OperationalSettings, String>> + Send + 'a>> {
+        Box::pin(async move {
+            let row = sqlx::query(
+                r#"
+                SELECT
+                    quote_ttl_minutes,
+                    strictest_item_inheritance,
+                    ltl_to_flatbed_cutoff_lbs,
+                    enable_parade_db_search,
+                    enable_puck_builder,
+                    enable_flagsmith_sync
+                FROM public.ops_settings
+                WHERE id = 1
+                "#,
+            )
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+
+            Ok(OperationalSettings {
+                quote_ttl_minutes: row
+                    .try_get("quote_ttl_minutes")
+                    .map_err(|e| e.to_string())?,
+                strictest_item_inheritance: row
+                    .try_get("strictest_item_inheritance")
+                    .map_err(|e| e.to_string())?,
+                ltl_to_flatbed_cutoff_lbs: row
+                    .try_get("ltl_to_flatbed_cutoff_lbs")
+                    .map_err(|e| e.to_string())?,
+                feature_toggles: FeatureToggles {
+                    enable_parade_db_search: row
+                        .try_get("enable_parade_db_search")
+                        .map_err(|e| e.to_string())?,
+                    enable_puck_builder: row
+                        .try_get("enable_puck_builder")
+                        .map_err(|e| e.to_string())?,
+                    enable_flagsmith_sync: row
+                        .try_get("enable_flagsmith_sync")
+                        .map_err(|e| e.to_string())?,
+                },
+            })
+        })
+    }
+
+    fn update<'a>(
+        &'a self,
+        settings: &'a OperationalSettings,
+    ) -> Pin<Box<dyn Future<Output = Result<OperationalSettings, String>> + Send + 'a>> {
+        Box::pin(async move {
+            sqlx::query(
+                r#"
+                INSERT INTO public.ops_settings (
+                    id, quote_ttl_minutes, strictest_item_inheritance,
+                    ltl_to_flatbed_cutoff_lbs, enable_parade_db_search,
+                    enable_puck_builder, enable_flagsmith_sync, updated_at
+                )
+                VALUES (1, $1, $2, $3, $4, $5, $6, NOW())
+                ON CONFLICT (id) DO UPDATE SET
+                    quote_ttl_minutes = EXCLUDED.quote_ttl_minutes,
+                    strictest_item_inheritance = EXCLUDED.strictest_item_inheritance,
+                    ltl_to_flatbed_cutoff_lbs = EXCLUDED.ltl_to_flatbed_cutoff_lbs,
+                    enable_parade_db_search = EXCLUDED.enable_parade_db_search,
+                    enable_puck_builder = EXCLUDED.enable_puck_builder,
+                    enable_flagsmith_sync = EXCLUDED.enable_flagsmith_sync,
+                    updated_at = NOW()
+                "#,
+            )
+            .bind(settings.quote_ttl_minutes)
+            .bind(settings.strictest_item_inheritance)
+            .bind(settings.ltl_to_flatbed_cutoff_lbs)
+            .bind(settings.feature_toggles.enable_parade_db_search)
+            .bind(settings.feature_toggles.enable_puck_builder)
+            .bind(settings.feature_toggles.enable_flagsmith_sync)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+
+            self.get().await
+        })
+    }
+}
+#[derive(Debug, Error)]
+pub enum ProviderStoreError {
+    #[error("database error: {0}")]
+    Db(#[from] sqlx::Error),
+    #[error("crypto or URL validation error: {0}")]
+    Crypto(#[from] ProviderCryptoError),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderMetadata {
+    pub provider_key: String,
+    pub display_name: String,
+    pub base_url: String,
+    pub has_secret: bool,
+    pub secret_hint: Option<String>,
+    pub updated_by: String,
+    pub updated_at_unix_secs: i64,
+}
+
+#[derive(Debug, Clone)]
+pub enum SecretUpdate {
+    KeepExisting,
+    Replace(String),
+    Clear,
+}
+
+#[derive(Clone)]
+pub struct ResolvedProviderConfig {
+    pub metadata: ProviderMetadata,
+    pub endpoint: ProviderEndpoint,
+}
+
+#[derive(Clone)]
+pub struct PgProviderConfigStore {
+    pub pool: PgPool,
+}
+
+impl PgProviderConfigStore {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    pub async fn list_metadata(&self) -> Result<Vec<ProviderMetadata>, ProviderStoreError> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                provider_key,
+                display_name,
+                base_url,
+                (encrypted_secret IS NOT NULL) AS has_secret,
+                secret_hint,
+                updated_by,
+                EXTRACT(EPOCH FROM updated_at)::BIGINT AS updated_at_unix_secs
+            FROM api_provider_configs
+            ORDER BY provider_key ASC
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        rows.into_iter()
+            .map(|r| {
+                Ok(ProviderMetadata {
+                    provider_key: r.try_get("provider_key")?,
+                    display_name: r.try_get("display_name")?,
+                    base_url: r.try_get("base_url")?,
+                    has_secret: r.try_get("has_secret")?,
+                    secret_hint: r.try_get("secret_hint")?,
+                    updated_by: r.try_get("updated_by")?,
+                    updated_at_unix_secs: r.try_get("updated_at_unix_secs")?,
+                })
+            })
+            .collect()
+    }
+
+    pub async fn load_all_decrypted(
+        &self,
+        cipher: &ProviderCipher,
+    ) -> Result<Vec<(String, ProviderEndpoint)>, ProviderStoreError> {
+        let rows = sqlx::query(
+            r#"
+            SELECT provider_key, base_url, encrypted_secret, nonce
+            FROM api_provider_configs
+            ORDER BY provider_key ASC
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let key: String = r.try_get("provider_key")?;
+            let base_url: String = r.try_get("base_url")?;
+            let ct: Option<Vec<u8>> = r.try_get("encrypted_secret")?;
+            let nonce: Option<Vec<u8>> = r.try_get("nonce")?;
+            let secret = match (ct, nonce) {
+                (Some(c), Some(n)) => Some(RedactedSecret::new(
+                    cipher.decrypt_secret(&key, &c, &n)?,
+                )),
+                _ => None,
+            };
+            out.push((key, ProviderEndpoint { base_url, secret }));
+        }
+        Ok(out)
+    }
+
+    pub async fn upsert_provider(
+        &self,
+        cipher: Option<&ProviderCipher>,
+        provider_key: &str,
+        display_name: &str,
+        raw_base_url: &str,
+        secret_update: SecretUpdate,
+        updated_by: &str,
+    ) -> Result<ResolvedProviderConfig, ProviderStoreError> {
+        let clean_url = validate_provider_url(raw_base_url)?;
+
+        let (new_ct, new_nonce, new_hint, clear_secret) = match secret_update {
+            SecretUpdate::KeepExisting => (None, None, None, false),
+            SecretUpdate::Clear => (None, None, None, true),
+            SecretUpdate::Replace(plain) => {
+                let cipher = cipher.ok_or(ProviderCryptoError::MissingMasterKey)?;
+                let enc = cipher.encrypt_secret(provider_key, &plain)?;
+                (
+                    Some(enc.ciphertext),
+                    Some(enc.nonce),
+                    Some(enc.hint),
+                    false,
+                )
+            }
+        };
+
+        let row = sqlx::query(
+            r#"
+            INSERT INTO api_provider_configs (
+                provider_key, display_name, base_url, encrypted_secret, nonce, secret_hint, updated_by, updated_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+            ON CONFLICT (provider_key) DO UPDATE SET
+                display_name     = EXCLUDED.display_name,
+                base_url         = EXCLUDED.base_url,
+                encrypted_secret = CASE
+                    WHEN $8 THEN NULL
+                    ELSE COALESCE(EXCLUDED.encrypted_secret, api_provider_configs.encrypted_secret)
+                END,
+                nonce            = CASE
+                    WHEN $8 THEN NULL
+                    ELSE COALESCE(EXCLUDED.nonce, api_provider_configs.nonce)
+                END,
+                secret_hint      = CASE
+                    WHEN $8 THEN NULL
+                    ELSE COALESCE(EXCLUDED.secret_hint, api_provider_configs.secret_hint)
+                END,
+                updated_by       = EXCLUDED.updated_by,
+                updated_at       = NOW()
+            RETURNING
+                provider_key,
+                display_name,
+                base_url,
+                encrypted_secret,
+                nonce,
+                secret_hint,
+                updated_by,
+                EXTRACT(EPOCH FROM updated_at)::BIGINT AS updated_at_unix_secs
+            "#,
+        )
+        .bind(provider_key)
+        .bind(display_name)
+        .bind(&clean_url)
+        .bind(new_ct.as_deref())
+        .bind(new_nonce.as_deref())
+        .bind(new_hint.as_deref())
+        .bind(updated_by)
+        .bind(clear_secret)
+        .fetch_one(&self.pool)
+        .await?;
+
+        let ct: Option<Vec<u8>> = row.try_get("encrypted_secret")?;
+        let nonce: Option<Vec<u8>> = row.try_get("nonce")?;
+        let secret = match (ct.as_deref(), nonce.as_deref()) {
+            (Some(c), Some(n)) => {
+                let cipher = cipher.ok_or(ProviderCryptoError::MissingMasterKey)?;
+                Some(RedactedSecret::new(
+                    cipher.decrypt_secret(provider_key, c, n)?,
+                ))
+            }
+            _ => None,
+        };
+
+        let metadata = ProviderMetadata {
+            provider_key: row.try_get("provider_key")?,
+            display_name: row.try_get("display_name")?,
+            base_url: row.try_get("base_url")?,
+            has_secret: ct.is_some(),
+            secret_hint: row.try_get("secret_hint")?,
+            updated_by: row.try_get("updated_by")?,
+            updated_at_unix_secs: row.try_get("updated_at_unix_secs")?,
+        };
+
+        Ok(ResolvedProviderConfig {
+            metadata,
+            endpoint: ProviderEndpoint {
+                base_url: clean_url,
+                secret,
+            },
+        })
     }
 }

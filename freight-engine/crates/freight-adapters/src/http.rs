@@ -1,5 +1,7 @@
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use arc_swap::ArcSwap;
 use carrier_gateway::dispatch::{DispatchConfirmation, DispatchPort, DispatchRequest};
 use carrier_gateway::error::CarrierError;
 use carrier_gateway::quote::{QuoteOffer, QuotePort, QuoteRequest};
@@ -14,10 +16,42 @@ use site_eval::error::SiteError;
 use site_eval::port::{DestinationAddress, GeoHazardPort, RawGeoSignals, RdiKind};
 
 #[derive(Clone)]
+pub struct ProviderEndpoint {
+    pub base_url: String,
+    pub secret: Option<RedactedSecret>,
+}
+
+#[derive(Clone)]
+pub struct GeoEndpoints {
+    pub rdi_endpoint: String,
+    pub truck_routing_endpoint: String,
+    pub api_key: Option<RedactedSecret>,
+}
+
+#[derive(Clone)]
 pub struct FreightviewAdapter {
     pub client: Client,
-    pub base_url: String,
-    pub api_key: RedactedSecret,
+    pub endpoint: Arc<ArcSwap<ProviderEndpoint>>,
+}
+
+impl FreightviewAdapter {
+    pub fn new(client: Client, base_url: String, api_key: RedactedSecret) -> Self {
+        Self {
+            client,
+            endpoint: Arc::new(ArcSwap::from_pointee(ProviderEndpoint {
+                base_url: base_url.trim_end_matches('/').to_string(),
+                secret: Some(api_key),
+            })),
+        }
+    }
+
+    pub fn from_shared(client: Client, endpoint: Arc<ArcSwap<ProviderEndpoint>>) -> Self {
+        Self { client, endpoint }
+    }
+
+    pub fn endpoint_handle(&self) -> Arc<ArcSwap<ProviderEndpoint>> {
+        Arc::clone(&self.endpoint)
+    }
 }
 
 #[derive(Serialize)]
@@ -73,7 +107,8 @@ struct FreightviewDispatchResponse {
 
 impl QuotePort for FreightviewAdapter {
     async fn fetch_quotes(&self, req: &QuoteRequest) -> Result<Vec<QuoteOffer>, CarrierError> {
-        let url = format!("{}/api/v1.0/rates", self.base_url.trim_end_matches('/'));
+        let ep = self.endpoint.load();
+        let url = format!("{}/api/v1.0/rates", ep.base_url.trim_end_matches('/'));
         let payload = FreightviewRateRequest {
             origin_postal_code: &req.lane.origin_postal_code,
             origin_country_code: &req.lane.origin_country_code,
@@ -92,10 +127,12 @@ impl QuotePort for FreightviewAdapter {
             overweight_permit: req.overweight_permit_required,
         };
 
-        let resp = self
-            .client
-            .post(&url)
-            .bearer_auth(self.api_key.expose())
+        let mut builder = self.client.post(&url);
+        if let Some(ref key) = ep.secret {
+            builder = builder.bearer_auth(key.expose());
+        }
+
+        let resp = builder
             .json(&payload)
             .send()
             .await
@@ -112,10 +149,12 @@ impl QuotePort for FreightviewAdapter {
         }
 
         let parsed: FreightviewRateResponse =
-            resp.json().await.map_err(|err| CarrierError::UpstreamUnavailable {
-                provider: "Freightview",
-                detail: err.to_string(),
-            })?;
+            resp.json()
+                .await
+                .map_err(|err| CarrierError::UpstreamUnavailable {
+                    provider: "Freightview",
+                    detail: err.to_string(),
+                })?;
 
         Ok(parsed
             .offers
@@ -136,7 +175,8 @@ impl DispatchPort for FreightviewAdapter {
         &self,
         req: &DispatchRequest,
     ) -> Result<DispatchConfirmation, CarrierError> {
-        let url = format!("{}/api/v1.0/shipments", self.base_url.trim_end_matches('/'));
+        let ep = self.endpoint.load();
+        let url = format!("{}/api/v1.0/shipments", ep.base_url.trim_end_matches('/'));
         let payload = FreightviewDispatchPayload {
             quote_id: req.quote_id.to_string(),
             order_id: req.order_id.to_string(),
@@ -148,11 +188,15 @@ impl DispatchPort for FreightviewAdapter {
             bol_sha256_hex: &req.bol_sha256_hex,
         };
 
-        let resp = self
+        let mut builder = self
             .client
             .post(&url)
-            .bearer_auth(self.api_key.expose())
-            .header("Idempotency-Key", req.order_id.to_string())
+            .header("Idempotency-Key", req.order_id.to_string());
+        if let Some(ref key) = ep.secret {
+            builder = builder.bearer_auth(key.expose());
+        }
+
+        let resp = builder
             .json(&payload)
             .send()
             .await
@@ -162,7 +206,10 @@ impl DispatchPort for FreightviewAdapter {
             })?;
 
         if resp.status() == StatusCode::UNPROCESSABLE_ENTITY {
-            let reason = resp.text().await.unwrap_or_else(|_| String::from("rejected"));
+            let reason = resp
+                .text()
+                .await
+                .unwrap_or_else(|_| String::from("rejected"));
             return Err(CarrierError::DispatchRejected {
                 provider: "Freightview",
                 reason,
@@ -177,10 +224,12 @@ impl DispatchPort for FreightviewAdapter {
         }
 
         let parsed: FreightviewDispatchResponse =
-            resp.json().await.map_err(|err| CarrierError::UpstreamUnavailable {
-                provider: "Freightview",
-                detail: err.to_string(),
-            })?;
+            resp.json()
+                .await
+                .map_err(|err| CarrierError::UpstreamUnavailable {
+                    provider: "Freightview",
+                    detail: err.to_string(),
+                })?;
 
         Ok(DispatchConfirmation {
             shipment_id: ShipmentId::new_v4(),
@@ -193,9 +242,33 @@ impl DispatchPort for FreightviewAdapter {
 #[derive(Clone)]
 pub struct HttpGeoHazardAdapter {
     pub client: Client,
-    pub rdi_endpoint: String,
-    pub truck_routing_endpoint: String,
-    pub api_key: RedactedSecret,
+    pub endpoints: Arc<ArcSwap<GeoEndpoints>>,
+}
+
+impl HttpGeoHazardAdapter {
+    pub fn new(
+        client: Client,
+        rdi_endpoint: String,
+        truck_routing_endpoint: String,
+        api_key: RedactedSecret,
+    ) -> Self {
+        Self {
+            client,
+            endpoints: Arc::new(ArcSwap::from_pointee(GeoEndpoints {
+                rdi_endpoint,
+                truck_routing_endpoint,
+                api_key: Some(api_key),
+            })),
+        }
+    }
+
+    pub fn from_shared(client: Client, endpoints: Arc<ArcSwap<GeoEndpoints>>) -> Self {
+        Self { client, endpoints }
+    }
+
+    pub fn endpoints_handle(&self) -> Arc<ArcSwap<GeoEndpoints>> {
+        Arc::clone(&self.endpoints)
+    }
 }
 
 #[derive(Deserialize)]
@@ -214,11 +287,14 @@ impl GeoHazardPort for HttpGeoHazardAdapter {
     ) -> Result<RawGeoSignals, SiteError> {
         address.validate()?;
         let now = current_unix_secs();
+        let ep = self.endpoints.load();
 
-        let rdi_resp = self
-            .client
-            .post(&self.rdi_endpoint)
-            .bearer_auth(self.api_key.expose())
+        let mut rdi_builder = self.client.post(&ep.rdi_endpoint);
+        if let Some(ref key) = ep.api_key {
+            rdi_builder = rdi_builder.bearer_auth(key.expose());
+        }
+
+        let rdi_resp = rdi_builder
             .json(address)
             .send()
             .await
@@ -253,14 +329,12 @@ impl GeoHazardPort for HttpGeoHazardAdapter {
             "trailer_ft": trailer_ft,
         });
 
-        match self
-            .client
-            .post(&self.truck_routing_endpoint)
-            .bearer_auth(self.api_key.expose())
-            .json(&route_query)
-            .send()
-            .await
-        {
+        let mut route_builder = self.client.post(&ep.truck_routing_endpoint);
+        if let Some(ref key) = ep.api_key {
+            route_builder = route_builder.bearer_auth(key.expose());
+        }
+
+        match route_builder.json(&route_query).send().await {
             Ok(resp) if resp.status().is_success() => {
                 if let Ok(extra) = resp.json::<Vec<RoadHazard>>().await {
                     for h in extra {
@@ -289,8 +363,27 @@ impl GeoHazardPort for HttpGeoHazardAdapter {
 #[derive(Clone)]
 pub struct HttpPaymentClient {
     pub client: Client,
-    pub base_url: String,
-    pub service_token: RedactedSecret,
+    pub endpoint: Arc<ArcSwap<ProviderEndpoint>>,
+}
+
+impl HttpPaymentClient {
+    pub fn new(client: Client, base_url: String, service_token: RedactedSecret) -> Self {
+        Self {
+            client,
+            endpoint: Arc::new(ArcSwap::from_pointee(ProviderEndpoint {
+                base_url: base_url.trim_end_matches('/').to_string(),
+                secret: Some(service_token),
+            })),
+        }
+    }
+
+    pub fn from_shared(client: Client, endpoint: Arc<ArcSwap<ProviderEndpoint>>) -> Self {
+        Self { client, endpoint }
+    }
+
+    pub fn endpoint_handle(&self) -> Arc<ArcSwap<ProviderEndpoint>> {
+        Arc::clone(&self.endpoint)
+    }
 }
 
 #[derive(Deserialize)]
@@ -310,12 +403,21 @@ impl PaymentClientPort for HttpPaymentClient {
         &self,
         req: &PaymentAuthRequest,
     ) -> Result<PaymentAuthResult, PaymentClientError> {
-        let url = format!("{}/v1/payments/authorize", self.base_url.trim_end_matches('/'));
-        let resp = self
+        let ep = self.endpoint.load();
+        let url = format!(
+            "{}/v1/payments/authorize",
+            ep.base_url.trim_end_matches('/')
+        );
+
+        let mut builder = self
             .client
             .post(&url)
-            .bearer_auth(self.service_token.expose())
-            .header("Idempotency-Key", &req.idempotency_key)
+            .header("Idempotency-Key", &req.idempotency_key);
+        if let Some(ref token) = ep.secret {
+            builder = builder.bearer_auth(token.expose());
+        }
+
+        let resp = builder
             .json(req)
             .send()
             .await
@@ -340,9 +442,11 @@ impl PaymentClientPort for HttpPaymentClient {
         }
 
         let parsed: PaymentServiceAuthResponse =
-            resp.json().await.map_err(|err| PaymentClientError::Unavailable {
-                detail: err.to_string(),
-            })?;
+            resp.json()
+                .await
+                .map_err(|err| PaymentClientError::Unavailable {
+                    detail: err.to_string(),
+                })?;
 
         Ok(PaymentAuthResult {
             payment_id: parsed.payment_id,
@@ -356,16 +460,22 @@ impl PaymentClientPort for HttpPaymentClient {
         order_id: OrderId,
         idempotency_key: &str,
     ) -> Result<(), PaymentClientError> {
+        let ep = self.endpoint.load();
         let url = format!(
             "{}/v1/payments/{}/capture",
-            self.base_url.trim_end_matches('/'),
+            ep.base_url.trim_end_matches('/'),
             payment_id
         );
-        let resp = self
+
+        let mut builder = self
             .client
             .post(&url)
-            .bearer_auth(self.service_token.expose())
-            .header("Idempotency-Key", idempotency_key)
+            .header("Idempotency-Key", idempotency_key);
+        if let Some(ref token) = ep.secret {
+            builder = builder.bearer_auth(token.expose());
+        }
+
+        let resp = builder
             .json(&serde_json::json!({ "order_id": order_id }))
             .send()
             .await
@@ -389,16 +499,22 @@ impl PaymentClientPort for HttpPaymentClient {
         reason: &str,
         idempotency_key: &str,
     ) -> Result<(), PaymentClientError> {
+        let ep = self.endpoint.load();
         let url = format!(
             "{}/v1/payments/{}/void",
-            self.base_url.trim_end_matches('/'),
+            ep.base_url.trim_end_matches('/'),
             payment_id
         );
-        let resp = self
+
+        let mut builder = self
             .client
             .post(&url)
-            .bearer_auth(self.service_token.expose())
-            .header("Idempotency-Key", idempotency_key)
+            .header("Idempotency-Key", idempotency_key);
+        if let Some(ref token) = ep.secret {
+            builder = builder.bearer_auth(token.expose());
+        }
+
+        let resp = builder
             .json(&VoidBody { order_id, reason })
             .send()
             .await
@@ -420,4 +536,45 @@ fn current_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arc_swap_updates_freightview_and_geo_in_place() {
+        let client = Client::new();
+        let fv = FreightviewAdapter::new(
+            client.clone(),
+            "http://127.0.0.1:9999".into(),
+            RedactedSecret::new("old-key".into()),
+        );
+        fv.endpoint_handle().store(Arc::new(ProviderEndpoint {
+            base_url: "https://api.freightview.com".into(),
+            secret: Some(RedactedSecret::new("new-key".into())),
+        }));
+        let fv_loaded = fv.endpoint_handle().load();
+        assert_eq!(fv_loaded.base_url, "https://api.freightview.com");
+        assert_eq!(fv_loaded.secret.as_ref().unwrap().expose(), "new-key");
+
+        let geo = HttpGeoHazardAdapter::new(
+            client,
+            "http://127.0.0.1:9999/rdi".into(),
+            "http://127.0.0.1:9999/route".into(),
+            RedactedSecret::new("geo-old".into()),
+        );
+        geo.endpoints_handle().store(Arc::new(GeoEndpoints {
+            rdi_endpoint: "https://rdi.example.com/v1".into(),
+            truck_routing_endpoint: "https://route.example.com/v1".into(),
+            api_key: Some(RedactedSecret::new("geo-new".into())),
+        }));
+        let geo_loaded = geo.endpoints_handle().load();
+        assert_eq!(geo_loaded.rdi_endpoint, "https://rdi.example.com/v1");
+        assert_eq!(
+            geo_loaded.truck_routing_endpoint,
+            "https://route.example.com/v1"
+        );
+        assert_eq!(geo_loaded.api_key.as_ref().unwrap().expose(), "geo-new");
+    }
 }

@@ -137,7 +137,9 @@ mod tests {
 
     use super::{next_backoff_secs, process_due_jobs};
     use crate::error::WorkerError;
-    use crate::jobs::{AuditSinkPort, ClaimedOutboxJob, GateAccessPort, OutboxJobPayload, OutboxStorePort};
+    use crate::jobs::{
+        AuditSinkPort, ClaimedOutboxJob, GateAccessPort, OutboxJobPayload, OutboxStorePort,
+    };
 
     struct MockOutbox {
         jobs: Mutex<Vec<ClaimedOutboxJob>>,
@@ -312,7 +314,9 @@ mod tests {
 
         let stats = match process_due_jobs(
             &outbox,
-            &MockPayments { fail_capture: false },
+            &MockPayments {
+                fail_capture: false,
+            },
             &MockGate {
                 scrubbed: Arc::clone(&scrubbed),
             },

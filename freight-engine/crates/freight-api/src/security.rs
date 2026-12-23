@@ -33,10 +33,7 @@ impl Debug for RedactedSecret {
 pub trait WebhookLedgerPort: Send + Sync {
     /// Atomically claims `event_id` for processing. Returns `Ok(true)` if new,
     /// `Ok(false)` if this event was already processed (replay protection).
-    fn claim_event(
-        &self,
-        event_id: &str,
-    ) -> impl Future<Output = Result<bool, ApiError>> + Send;
+    fn claim_event(&self, event_id: &str) -> impl Future<Output = Result<bool, ApiError>> + Send;
 }
 
 /// Verifies `HMAC-SHA256("{timestamp}.{raw_body}")` in constant time and
@@ -56,9 +53,12 @@ pub fn verify_webhook_signature(
         reason: "missing X-Webhook-Signature header",
     })?;
 
-    let ts: u64 = ts_str.trim().parse().map_err(|_| ApiError::UnauthorizedWebhook {
-        reason: "invalid X-Webhook-Timestamp header",
-    })?;
+    let ts: u64 = ts_str
+        .trim()
+        .parse()
+        .map_err(|_| ApiError::UnauthorizedWebhook {
+            reason: "invalid X-Webhook-Timestamp header",
+        })?;
 
     if now_unix_secs.abs_diff(ts) > max_skew_secs {
         return Err(ApiError::UnauthorizedWebhook {
@@ -66,7 +66,10 @@ pub fn verify_webhook_signature(
         });
     }
 
-    let hex_part = sig_str.trim().strip_prefix("sha256=").unwrap_or(sig_str.trim());
+    let hex_part = sig_str
+        .trim()
+        .strip_prefix("sha256=")
+        .unwrap_or(sig_str.trim());
     let expected_bytes = decode_hex_32(hex_part).ok_or(ApiError::UnauthorizedWebhook {
         reason: "malformed webhook signature hex",
     })?;
@@ -96,7 +99,7 @@ fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
         return None;
     }
 
-  let (pairs, _) = bytes.as_chunks::<2>();
+    let (pairs, _) = bytes.as_chunks::<2>();
     let mut out = [0_u8; 32];
     for (idx, chunk) in pairs.iter().enumerate() {
         let hi = hex_nibble(chunk[0])?;
@@ -183,6 +186,9 @@ mod tests {
             1_700_000_050,
             300,
         );
-        assert!(matches!(tampered, Err(ApiError::UnauthorizedWebhook { .. })));
+        assert!(matches!(
+            tampered,
+            Err(ApiError::UnauthorizedWebhook { .. })
+        ));
     }
 }

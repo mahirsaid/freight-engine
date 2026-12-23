@@ -6,19 +6,20 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use freight_adapters::http::{FreightviewAdapter, HttpGeoHazardAdapter, HttpPaymentClient};
 use freight_adapters::postgres::{
-    PgAuditLog, PgGateAccessStore, PgGeoCacheStore, PgOutboxStore, PgPartnerIndex,
-    PgQuoteStore, PgWebhookLedger,
+    PgAuditLog, PgGateAccessStore, PgGeoCacheStore, PgOpsSettingsStore,PgOutboxStore, PgPartnerIndex, PgQuoteStore,
+    PgWebhookLedger,
 };
-use freight_worker::runner::process_due_jobs;
-use tokio::sync::watch;
+
 use freight_api::routes::build_router;
 use freight_api::security::RedactedSecret;
 use freight_api::state::{AppState, FreightPorts};
 use freight_domain::cargo::RuleProfile;
+use freight_worker::runner::process_due_jobs;
 use reqwest::Client;
 use site_eval::cache::{CachedGeoHazardAdapter, GeoCachePolicy};
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
 struct LivePorts;
 
@@ -47,7 +48,8 @@ struct ServerConfig {
 
 impl ServerConfig {
     fn from_env() -> Result<Self, Box<dyn Error>> {
-        let bind_raw = env::var("FREIGHT_BIND_ADDR").unwrap_or_else(|_| String::from("127.0.0.1:3000"));
+        let bind_raw =
+            env::var("FREIGHT_BIND_ADDR").unwrap_or_else(|_| String::from("127.0.0.1:3000"));
         let bind_addr: SocketAddr = bind_raw.parse()?;
 
         Ok(Self {
@@ -85,95 +87,93 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .connect(cfg.database_url.expose())
         .await?;
 
-    let http_client = Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()?;
+    let http_client = Client::builder().timeout(Duration::from_secs(10)).build()?;
 
-    let geo = CachedGeoHazardAdapter {
+   let geo = CachedGeoHazardAdapter {
         cache: PgGeoCacheStore { pool: pool.clone() },
-        upstream: HttpGeoHazardAdapter {
-            client: http_client.clone(),
-            rdi_endpoint: cfg.rdi_endpoint,
-            truck_routing_endpoint: cfg.truck_routing_endpoint,
-            api_key: cfg.geo_api_key,
-        },
+        upstream: HttpGeoHazardAdapter::new(
+            http_client.clone(),
+            cfg.rdi_endpoint,
+            cfg.truck_routing_endpoint,
+            cfg.geo_api_key,
+        ),
         policy: GeoCachePolicy::default(),
     };
 
-    let freightview = FreightviewAdapter {
-        client: http_client.clone(),
-        base_url: cfg.freightview_base_url,
-        api_key: cfg.freightview_api_key,
-    };
+    let freightview = FreightviewAdapter::new(
+        http_client.clone(),
+        cfg.freightview_base_url,
+        cfg.freightview_api_key,
+    );
 
-    let payments = HttpPaymentClient {
-        client: http_client,
-        base_url: cfg.payment_service_url,
-        service_token: cfg.payment_service_token,
-    };
-let outbox = PgOutboxStore { pool: pool.clone() };
-let gate_access = PgGateAccessStore { pool: pool.clone() };
-let audit_log = PgAuditLog { pool: pool.clone() };
+    let payments = HttpPaymentClient::new(
+        http_client,
+        cfg.payment_service_url,
+        cfg.payment_service_token,
+    );
+    let outbox = PgOutboxStore { pool: pool.clone() };
+    let gate_access = PgGateAccessStore { pool: pool.clone() };
+    let audit_log = PgAuditLog { pool: pool.clone() };
+let ops_settings_store = Arc::new(PgOpsSettingsStore::new(pool.clone()));
+    let state = Arc::new(AppState::<LivePorts> {
+        geo,
+        quotes: freightview.clone(),
+        partners: PgPartnerIndex { pool: pool.clone() },
+        dispatch: freightview,
+        quote_store: PgQuoteStore { pool: pool.clone() },
+        payments: payments.clone(),
+        webhook_ledger: PgWebhookLedger { pool },
+        outbox: outbox.clone(),
+        webhook_secret: cfg.webhook_secret,
+        rules: RuleProfile::default(),
+        max_in_flight_requests: 256,
+        ops_settings_store,
+        request_timeout_secs: 15,
+    });
+    
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
-let state = Arc::new(AppState::<LivePorts> {
-    geo,
-    quotes: freightview.clone(),
-    partners: PgPartnerIndex { pool: pool.clone() },
-    dispatch: freightview,
-    quote_store: PgQuoteStore { pool: pool.clone() },
-    payments: payments.clone(),
-    webhook_ledger: PgWebhookLedger { pool },
-    outbox: outbox.clone(),
-    webhook_secret: cfg.webhook_secret,
-    rules: RuleProfile::default(),
-    max_in_flight_requests: 256,
-    request_timeout_secs: 15,
-});
+    let worker_handle = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(3));
+        loop {
+            tokio::select! {
+                _ = interval.tick() => {
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
 
-let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-
-let worker_handle = tokio::spawn(async move {
-    let mut interval = tokio::time::interval(Duration::from_secs(3));
-    loop {
-        tokio::select! {
-            _ = interval.tick() => {
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs());
-
-                if let Err(err) = process_due_jobs(
-                    &outbox,
-                    &payments,
-                    &gate_access,
-                    &audit_log,
-                    25,
-                    now,
-                ).await {
-                    tracing::error!(error = %err, "outbox worker tick failed");
+                    if let Err(err) = process_due_jobs(
+                        &outbox,
+                        &payments,
+                        &gate_access,
+                        &audit_log,
+                        25,
+                        now,
+                    ).await {
+                        tracing::error!(error = %err, "outbox worker tick failed");
+                    }
+                }
+                _ = shutdown_rx.changed() => {
+                    tracing::info!("outbox worker shutting down cleanly");
+                    break;
                 }
             }
-            _ = shutdown_rx.changed() => {
-                tracing::info!("outbox worker shutting down cleanly");
-                break;
-            }
         }
-    }
-});
+    });
 
-let router = build_router(state);
-let listener = TcpListener::bind(cfg.bind_addr).await?;
-tracing::info!(addr = %cfg.bind_addr, "freight delivery engine listening");
+    let router = build_router(state);
+    let listener = TcpListener::bind(cfg.bind_addr).await?;
+    tracing::info!(addr = %cfg.bind_addr, "freight delivery engine listening");
 
-axum::serve(listener, router)
-    .with_graceful_shutdown(shutdown_signal())
-    .await?;
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
 
-let _ = shutdown_tx.send(true);
-let _ = worker_handle.await;
+    let _ = shutdown_tx.send(true);
+    let _ = worker_handle.await;
 
-tracing::info!("freight delivery engine shut down cleanly");
-Ok(())
-    
+    tracing::info!("freight delivery engine shut down cleanly");
+    Ok(())
 }
 
 async fn shutdown_signal() {

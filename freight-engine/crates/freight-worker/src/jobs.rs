@@ -50,10 +50,7 @@ pub trait OutboxStorePort: Send + Sync {
         limit: u16,
     ) -> impl Future<Output = Result<Vec<ClaimedOutboxJob>, WorkerError>> + Send;
 
-    fn mark_completed(
-        &self,
-        job_id: Uuid,
-    ) -> impl Future<Output = Result<(), WorkerError>> + Send;
+    fn mark_completed(&self, job_id: Uuid) -> impl Future<Output = Result<(), WorkerError>> + Send;
 
     fn reschedule_or_dead_letter(
         &self,

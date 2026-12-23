@@ -46,9 +46,7 @@ pub fn evaluate_site(req: &QualificationRequest, signals: &RawGeoSignals) -> Sit
     }
 
     let is_gated = signals.parcel_is_hoa_or_private_road
-        || signals
-            .hazards
-            .contains(&RoadHazard::PrivateOrGatedRoad);
+        || signals.hazards.contains(&RoadHazard::PrivateOrGatedRoad);
 
     if is_gated {
         return evaluate_gated_site(req, signals);

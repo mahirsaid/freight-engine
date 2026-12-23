@@ -143,16 +143,14 @@ where
             return Ok(QuoteOutcome::SiteActionRequired { verdict, plans });
         }
         SiteVerdict::FallbackOnly { .. } => {
-            let max_gross = plans
-                .iter()
-                .map(|p| p.total_gross_lbs)
-                .max()
-                .unwrap_or(0);
+            let max_gross = plans.iter().map(|p| p.total_gross_lbs).max().unwrap_or(0);
             let shuttle_query = PartnerSearchQuery {
                 postal_code: req.destination.postal_code.clone(),
                 country_code: req.destination.country_code.clone(),
                 max_radius_miles: 50,
-                required_capabilities: vec![partner_index::lookup::UnloadCapability::StagingTransfer],
+                required_capabilities: vec![
+                    partner_index::lookup::UnloadCapability::StagingTransfer,
+                ],
                 min_weight_capacity_lbs: max_gross,
             };
             let shuttle_partners = match partners_port.find_partners(&shuttle_query).await {
@@ -312,8 +310,7 @@ where
 
     match dispatch_port.book_shipment(&dispatch_req).await {
         Ok(confirmation) => {
-            let dispatched =
-                finalize_dispatched_shipment(authorized, confirmation, bol_sha256_hex);
+            let dispatched = finalize_dispatched_shipment(authorized, confirmation, bol_sha256_hex);
 
             let capture_key = format!("cap:{}", req.idempotency_key);
             match payment_client
@@ -337,7 +334,12 @@ where
             let reason = dispatch_err.to_string();
             let void_key = format!("void:{}", req.idempotency_key);
             let _ = payment_client
-                .void(authorized.payment_id, authorized.order_id, &reason, &void_key)
+                .void(
+                    authorized.payment_id,
+                    authorized.order_id,
+                    &reason,
+                    &void_key,
+                )
                 .await;
 
             Ok(CheckoutOutcome::VoidedAfterDispatchFailure {
@@ -373,9 +375,15 @@ mod tests {
     use site_eval::port::{DestinationAddress, GeoHazardPort, RawGeoSignals, RdiKind};
     use site_eval::qualifier::SiteOverrideInput;
 
-    use super::{execute_checkout, generate_locked_quotes, CheckoutOutcome, CheckoutRequest, QuoteFlowRequest, QuoteOutcome};
+    use super::{
+        execute_checkout, generate_locked_quotes, CheckoutOutcome, CheckoutRequest,
+        QuoteFlowRequest, QuoteOutcome,
+    };
     use crate::error::{OrchestratorError, PaymentClientError, QuoteStoreError};
-    use crate::ports::{LockedQuoteSnapshot, PaymentAuthRequest, PaymentAuthResult, PaymentClientPort, QuoteStorePort};
+    use crate::ports::{
+        LockedQuoteSnapshot, PaymentAuthRequest, PaymentAuthResult, PaymentClientPort,
+        QuoteStorePort,
+    };
 
     struct MockGeo {
         signals: RawGeoSignals,
@@ -637,7 +645,7 @@ mod tests {
         };
 
         assert!(matches!(checkout_res, CheckoutOutcome::Captured(_)));
-       assert!(captured.lock().is_ok_and(|g| *g));
+        assert!(captured.lock().is_ok_and(|g| *g));
         assert!(!voided.lock().is_ok_and(|g| *g));
     }
 
@@ -706,7 +714,7 @@ mod tests {
             checkout_res,
             CheckoutOutcome::VoidedAfterDispatchFailure { .. }
         ));
-       assert!(!captured.lock().is_ok_and(|g| *g));
+        assert!(!captured.lock().is_ok_and(|g| *g));
         assert!(voided.lock().is_ok_and(|g| *g));
     }
 
@@ -767,7 +775,9 @@ mod tests {
 
         assert!(matches!(
             res,
-            Err(OrchestratorError::Carrier(CarrierError::QuoteExpired { .. }))
+            Err(OrchestratorError::Carrier(
+                CarrierError::QuoteExpired { .. }
+            ))
         ));
     }
 

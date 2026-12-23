@@ -44,12 +44,11 @@ pub fn plan_shipments(
         validate_line(&line)?;
         let handling = classify_line(&line, rules)?;
         let resolved_tare_lbs = resolve_tare_lbs(&line, rules)?;
-        let gross_lbs = line
-            .net_weight_lbs
-            .checked_add(resolved_tare_lbs)
-            .ok_or(PhysicsError::WeightOverflow {
+        let gross_lbs = line.net_weight_lbs.checked_add(resolved_tare_lbs).ok_or(
+            PhysicsError::WeightOverflow {
                 line_id: line.line_id,
-            })?;
+            },
+        )?;
 
         let evaluated = EvaluatedLine {
             line,
@@ -111,10 +110,9 @@ fn classify_line(line: &CartLine, rules: &RuleProfile) -> Result<HandlingClass, 
             | PackagingKind::Ispm15HorizontalCrate,
         ) => Ok(HandlingClass::BulkRigid),
 
-        (
-            CargoForm::FullSlab,
-            PackagingKind::SteelAFrame | PackagingKind::HardwoodAFrame,
-        ) => Ok(HandlingClass::SlabVertical),
+        (CargoForm::FullSlab, PackagingKind::SteelAFrame | PackagingKind::HardwoodAFrame) => {
+            Ok(HandlingClass::SlabVertical)
+        }
 
         (
             CargoForm::ArchitecturalCladdingOrCutToSize,
@@ -173,8 +171,8 @@ fn resolve_tare_lbs(line: &CartLine, rules: &RuleProfile) -> Result<u32, Physics
             .default_banded_pallet_tare_lbs
             .checked_mul(qty)
             .ok_or(PhysicsError::WeightOverflow {
-                line_id: line.line_id,
-            })?,
+            line_id: line.line_id,
+        })?,
         PackagingKind::Unpackaged => 0,
     };
 
@@ -244,11 +242,12 @@ fn pack_group(
             continue;
         }
 
-        let next_gross = current_gross
-            .checked_add(item.gross_lbs)
-            .ok_or(PhysicsError::WeightOverflow {
-                line_id: item.line.line_id,
-            })?;
+        let next_gross =
+            current_gross
+                .checked_add(item.gross_lbs)
+                .ok_or(PhysicsError::WeightOverflow {
+                    line_id: item.line.line_id,
+                })?;
 
         if !current_items.is_empty() && next_gross > rules.max_highway_cargo_lbs {
             flush_plan(
@@ -270,21 +269,22 @@ fn pack_group(
             };
         }
 
-        current_net = current_net
-            .checked_add(item.line.net_weight_lbs)
-            .ok_or(PhysicsError::WeightOverflow {
+        current_net = current_net.checked_add(item.line.net_weight_lbs).ok_or(
+            PhysicsError::WeightOverflow {
                 line_id: item.line.line_id,
-            })?;
-        current_tare = current_tare
-            .checked_add(item.resolved_tare_lbs)
-            .ok_or(PhysicsError::WeightOverflow {
+            },
+        )?;
+        current_tare = current_tare.checked_add(item.resolved_tare_lbs).ok_or(
+            PhysicsError::WeightOverflow {
                 line_id: item.line.line_id,
-            })?;
-        current_gross = current_gross
-            .checked_add(item.gross_lbs)
-            .ok_or(PhysicsError::WeightOverflow {
-                line_id: item.line.line_id,
-            })?;
+            },
+        )?;
+        current_gross =
+            current_gross
+                .checked_add(item.gross_lbs)
+                .ok_or(PhysicsError::WeightOverflow {
+                    line_id: item.line.line_id,
+                })?;
         current_max = DimensionsInches {
             length_in: current_max.length_in.max(item.line.max_piece.length_in),
             width_or_thickness_in: current_max

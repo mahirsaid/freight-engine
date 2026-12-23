@@ -1,4 +1,4 @@
-use axum::http::header;
+use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::Router;
@@ -43,21 +43,30 @@ async fn fv_rates() -> impl IntoResponse {
     )
 }
 
-async fn fv_shipments() -> impl IntoResponse {
+async fn fv_shipments(body: String) -> impl IntoResponse {
     println!("-> POST /api/v1.0/shipments");
-    (
-        [(header::CONTENT_TYPE, "application/json")],
-        r#"{"pro_number":"PRO-99887766","pickup_window":"2026-12-18 08:00-12:00 EST"}"#,
-    )
+    if body.contains("REJECT_DISPATCH") {
+        println!("   [mock] simulating 422 DispatchRejected");
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            [(header::CONTENT_TYPE, "application/json")],
+            r#"{"error":"carrier_rejected","reason":"simulated dispatch rejection"}"#,
+        )
+    } else {
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            r#"{"pro_number":"PRO-99887766","pickup_window":"2026-12-18 08:00-12:00 EST"}"#,
+        )
+    }
 }
-
 async fn stripe_intent(body: String) -> impl IntoResponse {
     println!("-> POST /v1/payment_intents");
     let amount = body
         .split('&')
         .find_map(|kv| kv.strip_prefix("amount="))
         .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(185_000);
+        .unwrap_or(195_000);
     let json = format!(r#"{{"id":"pi_mock_001","amount":{amount},"status":"requires_capture"}}"#);
     ([(header::CONTENT_TYPE, "application/json")], json)
 }

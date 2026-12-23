@@ -37,12 +37,8 @@ pub struct PartnerCandidate {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PartnerResolution {
-    MatchedPartners {
-        ranked: Vec<PartnerCandidate>,
-    },
-    ConciergeOrTerminalFallback {
-        reason: String,
-    },
+    MatchedPartners { ranked: Vec<PartnerCandidate> },
+    ConciergeOrTerminalFallback { reason: String },
 }
 
 pub trait PartnerQueryPort: Send + Sync {
