@@ -33,3 +33,9 @@ subtle = "2"
 tokio = { version = "1", features = ["macros", "net", "rt","rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+aes-gcm = { version = "0.11.1", features = ["getrandom"] }
+arc-swap = "1.9.5"
+base64 = "0.23.1"
+argon2 = "0.5.3"
+hmac = "0.12.1"
+sha2 = "0.10.9"

@@ -66,13 +66,7 @@ impl IntoResponse for PaymentApiError {
                     "PAYMENT_SERVICE_UNAVAILABLE",
                     String::from("payment backend temporarily unavailable"),
                 ),
-                PaymentCoreError::ProcessorUnavailable { .. }
-                | PaymentCoreError::LedgerFailure { .. }
-                | PaymentCoreError::TaxUnavailable { .. } => (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "PAYMENT_SERVICE_UNAVAILABLE",
-                    String::from("payment backend temporarily unavailable"),
-                ),
+             
                 PaymentCoreError::Tax(tax_err) => match tax_err {
                     payment_core::error::TaxError::InvalidInput { detail } => {
                         (StatusCode::BAD_REQUEST, "TAX_INVALID_INPUT", detail.clone())

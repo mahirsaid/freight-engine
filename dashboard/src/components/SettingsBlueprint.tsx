@@ -5,7 +5,7 @@ import Form, { type IChangeEvent } from "@rjsf/core";
 import type { RJSFSchema, UiSchema } from "@rjsf/utils";
 import { customizeValidator } from "@rjsf/validator-ajv8";
 
-interface OperationalSettings {
+export interface OperationalSettings {
   quoteTtlMinutes: number;
   strictestItemInheritance: boolean;
   ltlToFlatbedCutoffLbs: number;

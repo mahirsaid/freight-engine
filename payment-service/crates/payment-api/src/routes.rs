@@ -5,15 +5,19 @@ use axum::extract::{Path, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use payment_core::service::{authorize_payment, capture_payment, void_payment, AuthorizeResponse};
 use payment_domain::ids::{OrderId, PaymentId, QuoteId};
 use payment_domain::model::AuthorizeCommand;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
-
+use crate::provider_admin::{
+    constant_time_secret_eq, mint_unlock_token, verify_dev_password, verify_unlock_token,
+    PaymentProviderAdminError, PaymentProviderAdminPort, PaymentProviderMetadataDto,
+    SecretAction, UnlockError, UpdatePaymentProviderCommand,
+};
 use crate::error::PaymentApiError;
 use crate::security::{extract_idempotency_key, verify_service_bearer};
 use crate::state::{PaymentAppState, PaymentPorts};
@@ -51,6 +55,9 @@ pub fn build_router<P: PaymentPorts>(state: Arc<PaymentAppState<P>>) -> Router {
     });
 
     Router::new()
+    .route("/ops/providers/unlock", post(unlock_dev_providers::<P>))
+     .route("/ops/providers", get(list_dev_providers::<P>))
+     .route("/ops/providers/{key}", put(update_dev_provider::<P>))
         .route("/health", get(health_check))
         .route("/v1/payments/authorize", post(handle_authorize::<P>))
         .route(
@@ -160,4 +167,165 @@ fn current_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+#[derive(Deserialize)]
+struct UnlockProvidersRequest {
+    password: String,
+}
+
+#[derive(Serialize)]
+struct UnlockProvidersResponse {
+    unlock_token: String,
+    expires_at_unix_secs: u64,
+}
+
+#[derive(Serialize)]
+struct ListPaymentProvidersResponse {
+    providers: Vec<PaymentProviderMetadataDto>,
+}
+
+#[derive(Deserialize)]
+struct UpdatePaymentProviderRequest {
+    display_name: Option<String>,
+    base_url: String,
+    api_key: Option<String>,
+    #[serde(default)]
+    clear_secret: bool,
+    updated_by: Option<String>,
+}
+
+fn verify_admin_bearer<P: PaymentPorts>(
+    state: &PaymentAppState<P>,
+    headers: &HeaderMap,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let raw = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "missing bearer token" })),
+            )
+        })?;
+
+    if constant_time_secret_eq(&state.admin_token, raw) {
+        Ok(())
+    } else {
+        Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "invalid admin bearer token" })),
+        ))
+    }
+}
+
+async fn unlock_dev_providers<P: PaymentPorts>(
+    State(state): State<Arc<PaymentAppState<P>>>,
+    headers: HeaderMap,
+    Json(body): Json<UnlockProvidersRequest>,
+) -> Result<Json<UnlockProvidersResponse>, (StatusCode, Json<serde_json::Value>)> {
+    verify_admin_bearer(&state, &headers)?;
+
+    verify_dev_password(state.dev_settings_password_hash.as_ref(), &body.password).map_err(
+        |err| match err {
+            UnlockError::PasswordNotConfigured => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            ),
+            UnlockError::Unauthorized => (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "invalid dev settings password" })),
+            ),
+        },
+    )?;
+
+    let (unlock_token, expires_at_unix_secs) =
+        mint_unlock_token(&state.unlock_signing_secret).map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "failed to issue unlock token" })),
+            )
+        })?;
+
+    Ok(Json(UnlockProvidersResponse {
+        unlock_token,
+        expires_at_unix_secs,
+    }))
+}
+
+async fn list_dev_providers<P: PaymentPorts>(
+    State(state): State<Arc<PaymentAppState<P>>>,
+    headers: HeaderMap,
+) -> Result<Json<ListPaymentProvidersResponse>, (StatusCode, Json<serde_json::Value>)> {
+    verify_admin_bearer(&state, &headers)?;
+
+    let providers = state
+        .provider_admin
+        .list_providers()
+        .await
+        .map_err(map_provider_admin_error)?;
+
+    Ok(Json(ListPaymentProvidersResponse { providers }))
+}
+
+async fn update_dev_provider<P: PaymentPorts>(
+    State(state): State<Arc<PaymentAppState<P>>>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+    Json(body): Json<UpdatePaymentProviderRequest>,
+) -> Result<Json<PaymentProviderMetadataDto>, (StatusCode, Json<serde_json::Value>)> {
+    verify_admin_bearer(&state, &headers)?;
+
+    let unlock_tok = headers
+        .get("X-Dev-Unlock-Token")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| {
+            (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": "missing X-Dev-Unlock-Token" })),
+            )
+        })?;
+
+    verify_unlock_token(&state.unlock_signing_secret, unlock_tok).map_err(|_| {
+        (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "invalid or expired unlock token" })),
+        )
+    })?;
+
+    let secret_action = if body.clear_secret {
+        SecretAction::Clear
+    } else if let Some(secret) = body.api_key.filter(|s| !s.trim().is_empty()) {
+        SecretAction::Replace(secret)
+    } else {
+        SecretAction::KeepExisting
+    };
+
+    let updated = state
+        .provider_admin
+        .update_provider(
+            &key,
+            UpdatePaymentProviderCommand {
+                display_name: body.display_name,
+                base_url: body.base_url,
+                secret_action,
+                updated_by: body.updated_by.unwrap_or_else(|| String::from("admin")),
+            },
+        )
+        .await
+        .map_err(map_provider_admin_error)?;
+
+    Ok(Json(updated))
+}
+
+fn map_provider_admin_error(
+    err: PaymentProviderAdminError,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let status = match &err {
+        PaymentProviderAdminError::UnknownProvider(_) => StatusCode::NOT_FOUND,
+        PaymentProviderAdminError::InvalidInput(_) => StatusCode::BAD_REQUEST,
+        PaymentProviderAdminError::CryptoUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+        PaymentProviderAdminError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (status, Json(serde_json::json!({ "error": err.to_string() })))
 }

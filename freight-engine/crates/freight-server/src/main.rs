@@ -3,11 +3,12 @@ use std::error::Error;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
+use freight_adapters::provider_admin::LiveProviderAdmin;
+use freight_adapters::provider_crypto::ProviderCipher;
 use freight_adapters::http::{FreightviewAdapter, HttpGeoHazardAdapter, HttpPaymentClient};
 use freight_adapters::postgres::{
-    PgAuditLog, PgGateAccessStore, PgGeoCacheStore, PgOpsSettingsStore,PgOutboxStore, PgPartnerIndex, PgQuoteStore,
-    PgWebhookLedger,
+    PgAuditLog, PgGateAccessStore, PgGeoCacheStore, PgOpsSettingsStore, PgOutboxStore,
+    PgPartnerIndex, PgQuoteStore, PgWebhookLedger,
 };
 
 use freight_api::routes::build_router;
@@ -29,6 +30,7 @@ impl FreightPorts for LivePorts {
     type Partners = PgPartnerIndex;
     type Dispatch = FreightviewAdapter;
     type QuoteStore = PgQuoteStore;
+    type ProviderAdmin = LiveProviderAdmin;
     type Payments = HttpPaymentClient;
     type WebhookLedger = PgWebhookLedger;
     type Outbox = PgOutboxStore;
@@ -42,17 +44,33 @@ struct ServerConfig {
     truck_routing_endpoint: String,
     geo_api_key: RedactedSecret,
     payment_service_url: String,
+    admin_token: RedactedSecret,
+    dev_settings_password_hash: Option<RedactedSecret>,
+    unlock_signing_secret: RedactedSecret,
     payment_service_token: RedactedSecret,
     webhook_secret: RedactedSecret,
 }
 
 impl ServerConfig {
     fn from_env() -> Result<Self, Box<dyn Error>> {
+        let webhook_secret = RedactedSecret::new(require_env("WEBHOOK_SIGNING_SECRET")?);
+    let admin_token = RedactedSecret::new(
+        env::var("FREIGHT_ADMIN_TOKEN").unwrap_or_default(),
+    );
+    let dev_settings_password_hash = env::var("DEV_SETTINGS_PASSWORD_HASH")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(RedactedSecret::new);
+    let unlock_signing_secret = env::var("DEV_UNLOCK_SIGNING_SECRET")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(RedactedSecret::new)
+        .unwrap_or_else(|| webhook_secret.clone()); 
         let bind_raw =
             env::var("FREIGHT_BIND_ADDR").unwrap_or_else(|_| String::from("127.0.0.1:3000"));
         let bind_addr: SocketAddr = bind_raw.parse()?;
 
-        Ok(Self {
+      Ok(Self {
             bind_addr,
             database_url: RedactedSecret::new(require_env("DATABASE_URL")?),
             freightview_base_url: require_env("FREIGHTVIEW_BASE_URL")?,
@@ -62,7 +80,10 @@ impl ServerConfig {
             geo_api_key: RedactedSecret::new(require_env("GEO_API_KEY")?),
             payment_service_url: require_env("PAYMENT_SERVICE_URL")?,
             payment_service_token: RedactedSecret::new(require_env("PAYMENT_SERVICE_TOKEN")?),
-            webhook_secret: RedactedSecret::new(require_env("WEBHOOK_SIGNING_SECRET")?),
+            webhook_secret,
+            admin_token,
+            dev_settings_password_hash,
+            unlock_signing_secret,
         })
     }
 }
@@ -89,7 +110,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let http_client = Client::builder().timeout(Duration::from_secs(10)).build()?;
 
-   let geo = CachedGeoHazardAdapter {
+    let geo = CachedGeoHazardAdapter {
         cache: PgGeoCacheStore { pool: pool.clone() },
         upstream: HttpGeoHazardAdapter::new(
             http_client.clone(),
@@ -111,12 +132,36 @@ async fn main() -> Result<(), Box<dyn Error>> {
         cfg.payment_service_url,
         cfg.payment_service_token,
     );
+    let cipher = match ProviderCipher::from_env() {
+        Ok(c) => Some(c),
+        Err(err) => {
+            tracing::warn!(error = %err, "provider secret encryption inactive until CONFIG_ENCRYPTION_KEY is set");
+            None
+        }
+    };
+
+    let provider_admin = LiveProviderAdmin::new(
+        pool.clone(),
+        cipher,
+        freightview.endpoint_handle(),
+        geo.upstream.endpoints_handle(),
+        payments.endpoint_handle(),
+    );
+
+    match provider_admin.apply_startup_overrides().await {
+        Ok(count) => tracing::info!(applied = count, "loaded DB provider overrides"),
+        Err(err) => tracing::warn!(error = %err, "failed to load DB provider overrides; using env defaults"),
+    }
     let outbox = PgOutboxStore { pool: pool.clone() };
     let gate_access = PgGateAccessStore { pool: pool.clone() };
     let audit_log = PgAuditLog { pool: pool.clone() };
-let ops_settings_store = Arc::new(PgOpsSettingsStore::new(pool.clone()));
+    let ops_settings_store = Arc::new(PgOpsSettingsStore::new(pool.clone()));
     let state = Arc::new(AppState::<LivePorts> {
         geo,
+        provider_admin,
+        admin_token: cfg.admin_token,
+        dev_settings_password_hash: cfg.dev_settings_password_hash,
+        unlock_signing_secret: cfg.unlock_signing_secret,
         quotes: freightview.clone(),
         partners: PgPartnerIndex { pool: pool.clone() },
         dispatch: freightview,
@@ -130,7 +175,7 @@ let ops_settings_store = Arc::new(PgOpsSettingsStore::new(pool.clone()));
         ops_settings_store,
         request_timeout_secs: 15,
     });
-    
+
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
     let worker_handle = tokio::spawn(async move {

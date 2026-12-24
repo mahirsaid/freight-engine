@@ -5,13 +5,13 @@ use std::sync::Arc;
 use carrier_gateway::dispatch::DispatchPort;
 use carrier_gateway::quote::QuotePort;
 
+use crate::provider_admin::ProviderAdminPort;
+use crate::security::{RedactedSecret, WebhookLedgerPort};
 use freight_domain::cargo::RuleProfile;
 use freight_orchestrator::ports::{PaymentClientPort, QuoteStorePort};
 use freight_worker::jobs::OutboxStorePort;
 use partner_index::lookup::PartnerQueryPort;
 use site_eval::port::GeoHazardPort;
-
-use crate::security::{RedactedSecret, WebhookLedgerPort};
 
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +50,7 @@ pub trait FreightPorts: Send + Sync + 'static {
     type QuoteStore: QuoteStorePort;
     type Payments: PaymentClientPort;
     type WebhookLedger: WebhookLedgerPort;
+    type ProviderAdmin: ProviderAdminPort + Send + Sync;
     type Outbox: OutboxStorePort;
 }
 
@@ -67,4 +68,8 @@ pub struct AppState<P: FreightPorts> {
     pub max_in_flight_requests: usize,
     pub request_timeout_secs: u64,
     pub ops_settings_store: Arc<dyn OpsSettingsStore>,
+    pub provider_admin: P::ProviderAdmin,
+    pub admin_token: RedactedSecret,
+    pub dev_settings_password_hash: Option<RedactedSecret>,
+    pub unlock_signing_secret: RedactedSecret,
 }

@@ -16,3 +16,5 @@ sqlx = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+arc-swap = { workspace = true }
+uuid = { workspace = true }

@@ -6,7 +6,12 @@ use serde_json::Value;
 use sqlx::types::Json;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
+use crate::provider_crypto::{validate_provider_url, ProviderCipher, ProviderCryptoError};
+use crate::stripe::ProviderEndpoint;
+use payment_domain::secret::RedactedSecret;
+use serde::{Deserialize, Serialize};
 
+use thiserror::Error;
 #[derive(Clone)]
 pub struct PgPaymentLedger {
     pub pool: PgPool,
@@ -336,5 +341,215 @@ fn parse_status(raw: &str) -> Result<PaymentStatus, PaymentCoreError> {
         other => Err(PaymentCoreError::LedgerFailure {
             detail: format!("unknown status '{other}' in ledger"),
         }),
+    }
+}
+#[derive(Debug, Error)]
+pub enum PaymentProviderStoreError {
+    #[error("database error: {0}")]
+    Db(#[from] sqlx::Error),
+    #[error("crypto or URL validation error: {0}")]
+    Crypto(#[from] ProviderCryptoError),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaymentProviderMetadata {
+    pub provider_key: String,
+    pub display_name: String,
+    pub base_url: String,
+    pub has_secret: bool,
+    pub secret_hint: Option<String>,
+    pub updated_by: String,
+    pub updated_at_unix_secs: i64,
+}
+
+#[derive(Debug, Clone)]
+pub enum SecretUpdate {
+    KeepExisting,
+    Replace(String),
+    Clear,
+}
+
+#[derive(Clone)]
+pub struct ResolvedPaymentProviderConfig {
+    pub metadata: PaymentProviderMetadata,
+    pub endpoint: ProviderEndpoint,
+}
+
+#[derive(Clone)]
+pub struct PgPaymentProviderConfigStore {
+    pub pool: PgPool,
+}
+
+impl PgPaymentProviderConfigStore {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    pub async fn list_metadata(
+        &self,
+    ) -> Result<Vec<PaymentProviderMetadata>, PaymentProviderStoreError> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                provider_key,
+                display_name,
+                base_url,
+                (encrypted_secret IS NOT NULL) AS has_secret,
+                secret_hint,
+                updated_by,
+                EXTRACT(EPOCH FROM updated_at)::BIGINT AS updated_at_unix_secs
+            FROM payment_provider_configs
+            ORDER BY provider_key ASC
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        rows.into_iter()
+            .map(|r| {
+                Ok(PaymentProviderMetadata {
+                    provider_key: r.try_get("provider_key")?,
+                    display_name: r.try_get("display_name")?,
+                    base_url: r.try_get("base_url")?,
+                    has_secret: r.try_get("has_secret")?,
+                    secret_hint: r.try_get("secret_hint")?,
+                    updated_by: r.try_get("updated_by")?,
+                    updated_at_unix_secs: r.try_get("updated_at_unix_secs")?,
+                })
+            })
+            .collect()
+    }
+
+    pub async fn load_all_decrypted(
+        &self,
+        cipher: &ProviderCipher,
+    ) -> Result<Vec<(String, ProviderEndpoint)>, PaymentProviderStoreError> {
+        let rows = sqlx::query(
+            r#"
+            SELECT provider_key, base_url, encrypted_secret, nonce
+            FROM payment_provider_configs
+            ORDER BY provider_key ASC
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let key: String = r.try_get("provider_key")?;
+            let base_url: String = r.try_get("base_url")?;
+            let ct: Option<Vec<u8>> = r.try_get("encrypted_secret")?;
+            let nonce: Option<Vec<u8>> = r.try_get("nonce")?;
+            let secret = match (ct, nonce) {
+                (Some(c), Some(n)) => Some(RedactedSecret::new(
+                    cipher.decrypt_secret(&key, &c, &n)?,
+                )),
+                _ => None,
+            };
+            out.push((key, ProviderEndpoint { base_url, secret }));
+        }
+        Ok(out)
+    }
+
+    pub async fn upsert_provider(
+        &self,
+        cipher: Option<&ProviderCipher>,
+        provider_key: &str,
+        display_name: &str,
+        raw_base_url: &str,
+        secret_update: SecretUpdate,
+        updated_by: &str,
+    ) -> Result<ResolvedPaymentProviderConfig, PaymentProviderStoreError> {
+        let clean_url = validate_provider_url(raw_base_url)?;
+
+        let (new_ct, new_nonce, new_hint, clear_secret) = match secret_update {
+            SecretUpdate::KeepExisting => (None, None, None, false),
+            SecretUpdate::Clear => (None, None, None, true),
+            SecretUpdate::Replace(plain) => {
+                let cipher = cipher.ok_or(ProviderCryptoError::MissingMasterKey)?;
+                let enc = cipher.encrypt_secret(provider_key, &plain)?;
+                (
+                    Some(enc.ciphertext),
+                    Some(enc.nonce),
+                    Some(enc.hint),
+                    false,
+                )
+            }
+        };
+
+        let row = sqlx::query(
+            r#"
+            INSERT INTO payment_provider_configs (
+                provider_key, display_name, base_url, encrypted_secret, nonce, secret_hint, updated_by, updated_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+            ON CONFLICT (provider_key) DO UPDATE SET
+                display_name     = EXCLUDED.display_name,
+                base_url         = EXCLUDED.base_url,
+                encrypted_secret = CASE
+                    WHEN $8 THEN NULL
+                    ELSE COALESCE(EXCLUDED.encrypted_secret, payment_provider_configs.encrypted_secret)
+                END,
+                nonce            = CASE
+                    WHEN $8 THEN NULL
+                    ELSE COALESCE(EXCLUDED.nonce, payment_provider_configs.nonce)
+                END,
+                secret_hint      = CASE
+                    WHEN $8 THEN NULL
+                    ELSE COALESCE(EXCLUDED.secret_hint, payment_provider_configs.secret_hint)
+                END,
+                updated_by       = EXCLUDED.updated_by,
+                updated_at       = NOW()
+            RETURNING
+                provider_key,
+                display_name,
+                base_url,
+                encrypted_secret,
+                nonce,
+                secret_hint,
+                updated_by,
+                EXTRACT(EPOCH FROM updated_at)::BIGINT AS updated_at_unix_secs
+            "#,
+        )
+        .bind(provider_key)
+        .bind(display_name)
+        .bind(&clean_url)
+        .bind(new_ct.as_deref())
+        .bind(new_nonce.as_deref())
+        .bind(new_hint.as_deref())
+        .bind(updated_by)
+        .bind(clear_secret)
+        .fetch_one(&self.pool)
+        .await?;
+
+        let ct: Option<Vec<u8>> = row.try_get("encrypted_secret")?;
+        let nonce: Option<Vec<u8>> = row.try_get("nonce")?;
+        let secret = match (ct.as_deref(), nonce.as_deref()) {
+            (Some(c), Some(n)) => {
+                let cipher = cipher.ok_or(ProviderCryptoError::MissingMasterKey)?;
+                Some(RedactedSecret::new(
+                    cipher.decrypt_secret(provider_key, c, n)?,
+                ))
+            }
+            _ => None,
+        };
+
+        let metadata = PaymentProviderMetadata {
+            provider_key: row.try_get("provider_key")?,
+            display_name: row.try_get("display_name")?,
+            base_url: row.try_get("base_url")?,
+            has_secret: ct.is_some(),
+            secret_hint: row.try_get("secret_hint")?,
+            updated_by: row.try_get("updated_by")?,
+            updated_at_unix_secs: row.try_get("updated_at_unix_secs")?,
+        };
+
+        Ok(ResolvedPaymentProviderConfig {
+            metadata,
+            endpoint: ProviderEndpoint {
+                base_url: clean_url,
+                secret,
+            },
+        })
     }
 }

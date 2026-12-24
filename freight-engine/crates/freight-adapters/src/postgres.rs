@@ -1,32 +1,32 @@
 //use async_trait::async_trait;
-use std::future::Future;
- use std::pin::Pin;
+use crate::http::ProviderEndpoint;
+use crate::provider_crypto::{validate_provider_url, ProviderCipher, ProviderCryptoError};
 use freight_api::error::ApiError;
+use freight_api::security::RedactedSecret;
 use freight_api::security::WebhookLedgerPort;
 use freight_api::state::{FeatureToggles, OperationalSettings, OpsSettingsStore};
+use freight_domain::checkout::OrderCommand;
 use freight_domain::ids::{OrderId, PartnerId, QuoteId, ShipmentId};
 use freight_orchestrator::error::QuoteStoreError;
 use freight_orchestrator::ports::{LockedQuoteSnapshot, QuoteStorePort};
-use partner_index::error::PartnerError;
-use partner_index::lookup::{
-    PartnerCandidate, PartnerQueryPort, PartnerSearchQuery, UnloadCapability,
-};
-use crate::http::ProviderEndpoint;
-use crate::provider_crypto::{validate_provider_url, ProviderCipher, ProviderCryptoError};
-use freight_api::security::RedactedSecret;
-use serde::{Deserialize, Serialize};
-use thiserror::Error;
-use freight_domain::checkout::OrderCommand;
 use freight_worker::error::WorkerError;
 use freight_worker::jobs::{
     AuditSinkPort, ClaimedOutboxJob, GateAccessPort, OutboxJobPayload, OutboxStorePort,
 };
+use partner_index::error::PartnerError;
+use partner_index::lookup::{
+    PartnerCandidate, PartnerQueryPort, PartnerSearchQuery, UnloadCapability,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use site_eval::cache::{CachedGeoEntry, GeoCacheStore};
 use site_eval::error::SiteError;
 use site_eval::port::{DestinationAddress, RawGeoSignals};
 use sqlx::types::Json;
 use sqlx::{PgPool, Row};
+use std::future::Future;
+use std::pin::Pin;
+use thiserror::Error;
 
 //use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -711,9 +711,9 @@ impl PgProviderConfigStore {
             let ct: Option<Vec<u8>> = r.try_get("encrypted_secret")?;
             let nonce: Option<Vec<u8>> = r.try_get("nonce")?;
             let secret = match (ct, nonce) {
-                (Some(c), Some(n)) => Some(RedactedSecret::new(
-                    cipher.decrypt_secret(&key, &c, &n)?,
-                )),
+                (Some(c), Some(n)) => {
+                    Some(RedactedSecret::new(cipher.decrypt_secret(&key, &c, &n)?))
+                }
                 _ => None,
             };
             out.push((key, ProviderEndpoint { base_url, secret }));
@@ -738,12 +738,7 @@ impl PgProviderConfigStore {
             SecretUpdate::Replace(plain) => {
                 let cipher = cipher.ok_or(ProviderCryptoError::MissingMasterKey)?;
                 let enc = cipher.encrypt_secret(provider_key, &plain)?;
-                (
-                    Some(enc.ciphertext),
-                    Some(enc.nonce),
-                    Some(enc.hint),
-                    false,
-                )
+                (Some(enc.ciphertext), Some(enc.nonce), Some(enc.hint), false)
             }
         };
 
@@ -797,9 +792,11 @@ impl PgProviderConfigStore {
         let secret = match (ct.as_deref(), nonce.as_deref()) {
             (Some(c), Some(n)) => {
                 let cipher = cipher.ok_or(ProviderCryptoError::MissingMasterKey)?;
-                Some(RedactedSecret::new(
-                    cipher.decrypt_secret(provider_key, c, n)?,
-                ))
+                Some(RedactedSecret::new(cipher.decrypt_secret(
+                    provider_key,
+                    c,
+                    n,
+                )?))
             }
             _ => None,
         };

@@ -6,7 +6,9 @@ use payment_core::ports::{TaxAndFeePort, TaxLineBreakdown, TaxQuoteRequest, TaxQ
 use payment_domain::secret::RedactedSecret;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-
+use std::sync::Arc;
+use arc_swap::ArcSwap;
+use crate::stripe::ProviderEndpoint;
 fn validate_request(req: &TaxQuoteRequest) -> Result<(), TaxError> {
     if req.idempotency_key.trim().is_empty() {
         return Err(TaxError::InvalidInput {
@@ -132,22 +134,31 @@ impl TaxAndFeePort for StaticTaxAdapter {
 
 /// Pluggable HTTP adapter for Avalara / SST-compatible tax endpoints.
 /// Credentials are injected at startup via `RedactedSecret` and never logged.
+#[derive(Clone)]
 pub struct AvalaraTaxAdapter {
     client: Client,
-    endpoint_url: String,
-    api_token: RedactedSecret,
+    endpoint: Arc<ArcSwap<ProviderEndpoint>>,
 }
 
 impl AvalaraTaxAdapter {
     pub fn new(client: Client, endpoint_url: String, api_token: RedactedSecret) -> Self {
         Self {
             client,
-            endpoint_url,
-            api_token,
+            endpoint: Arc::new(ArcSwap::from_pointee(ProviderEndpoint {
+                base_url: endpoint_url,
+                secret: Some(api_token),
+            })),
         }
     }
-}
 
+    pub fn from_shared(client: Client, endpoint: Arc<ArcSwap<ProviderEndpoint>>) -> Self {
+        Self { client, endpoint }
+    }
+
+    pub fn endpoint_handle(&self) -> Arc<ArcSwap<ProviderEndpoint>> {
+        Arc::clone(&self.endpoint)
+    }
+}
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RemoteTaxPayload<'a> {
@@ -195,19 +206,22 @@ impl TaxAndFeePort for AvalaraTaxAdapter {
                 .as_ref()
                 .and_then(|e| e.entity_use_code.as_deref()),
         };
-
-        let response = self
+let ep = self.endpoint.load();
+        let mut builder = self
             .client
-            .post(&self.endpoint_url)
-            .bearer_auth(self.api_token.expose())
-            .header("Idempotency-Key", &req.idempotency_key)
+            .post(&ep.base_url)
+            .header("Idempotency-Key", &req.idempotency_key);
+        if let Some(ref token) = ep.secret {
+            builder = builder.bearer_auth(token.expose());
+        }
+
+        let response = builder
             .json(&payload)
             .send()
             .await
             .map_err(|e| TaxError::Unavailable {
                 detail: e.to_string(),
             })?;
-
         let status = response.status();
         if !status.is_success() {
             return Err(TaxError::Rejected {

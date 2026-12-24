@@ -132,14 +132,12 @@ impl QuotePort for FreightviewAdapter {
             builder = builder.bearer_auth(key.expose());
         }
 
-        let resp = builder
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|err| CarrierError::UpstreamUnavailable {
+        let resp = builder.json(&payload).send().await.map_err(|err| {
+            CarrierError::UpstreamUnavailable {
                 provider: "Freightview",
                 detail: err.to_string(),
-            })?;
+            }
+        })?;
 
         if !resp.status().is_success() {
             return Err(CarrierError::UpstreamUnavailable {
@@ -196,14 +194,12 @@ impl DispatchPort for FreightviewAdapter {
             builder = builder.bearer_auth(key.expose());
         }
 
-        let resp = builder
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|err| CarrierError::UpstreamUnavailable {
+        let resp = builder.json(&payload).send().await.map_err(|err| {
+            CarrierError::UpstreamUnavailable {
                 provider: "Freightview",
                 detail: err.to_string(),
-            })?;
+            }
+        })?;
 
         if resp.status() == StatusCode::UNPROCESSABLE_ENTITY {
             let reason = resp
@@ -294,14 +290,12 @@ impl GeoHazardPort for HttpGeoHazardAdapter {
             rdi_builder = rdi_builder.bearer_auth(key.expose());
         }
 
-        let rdi_resp = rdi_builder
-            .json(address)
-            .send()
-            .await
-            .map_err(|err| SiteError::UpstreamUnavailable {
+        let rdi_resp = rdi_builder.json(address).send().await.map_err(|err| {
+            SiteError::UpstreamUnavailable {
                 provider: "RDI",
                 detail: err.to_string(),
-            })?;
+            }
+        })?;
 
         if !rdi_resp.status().is_success() {
             return Err(SiteError::UpstreamUnavailable {
@@ -417,13 +411,14 @@ impl PaymentClientPort for HttpPaymentClient {
             builder = builder.bearer_auth(token.expose());
         }
 
-        let resp = builder
-            .json(req)
-            .send()
-            .await
-            .map_err(|err| PaymentClientError::Unavailable {
-                detail: err.to_string(),
-            })?;
+        let resp =
+            builder
+                .json(req)
+                .send()
+                .await
+                .map_err(|err| PaymentClientError::Unavailable {
+                    detail: err.to_string(),
+                })?;
 
         if resp.status() == StatusCode::PAYMENT_REQUIRED
             || resp.status() == StatusCode::UNPROCESSABLE_ENTITY
