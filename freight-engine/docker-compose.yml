@@ -18,5 +18,41 @@ services:
       timeout: 5s
       retries: 5
 
+  paradedb:
+    image: paradedb/paradedb:latest-pg17
+    container_name: freight_catalog_paradedb
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${CATALOG_PG_USER:-catalog_admin}
+      POSTGRES_PASSWORD: ${CATALOG_PG_PASSWORD:?set CATALOG_PG_PASSWORD in .env}
+      POSTGRES_DB: ${CATALOG_PG_DB:-freight_catalog}
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - catalog_paradedb_data:/var/lib/postgresql/data
+      - ./catalog-migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${CATALOG_PG_USER:-catalog_admin} -d ${CATALOG_PG_DB:-freight_catalog}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  valkey:
+    image: valkey/valkey:9-alpine
+    container_name: freight_shared_cache
+    restart: unless-stopped
+    command: valkey-server --requirepass ${VALKEY_PASSWORD:?set VALKEY_PASSWORD in .env} --maxmemory 256mb --maxmemory-policy allkeys-lru
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - valkey_cache_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=${VALKEY_PASSWORD} valkey-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
 volumes:
   freight_pg_data:
+  catalog_paradedb_data:
+  valkey_cache_data:

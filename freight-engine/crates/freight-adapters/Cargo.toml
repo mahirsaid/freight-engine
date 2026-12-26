@@ -21,6 +21,8 @@ base64.workspace = true
 arc-swap.workspace = true
 reqwest = { workspace = true }
 serde = { workspace = true }
+async-trait = { workspace = true }
 freight-worker = { path = "../freight-worker" }
 thiserror.workspace = true
 tracing = { workspace = true }
+redis = { workspace = true }

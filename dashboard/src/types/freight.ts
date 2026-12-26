@@ -174,9 +174,9 @@ export interface ConstructionOverride {
 }
 
 export interface GateOverride {
-  service_gate_clearance_inches: number;
-  hoa_allows_53ft_semi: boolean;
-  gate_code_or_guard_phone: string;
+  has_unobstructed_service_gate: boolean;
+  allows_53ft_semi: boolean;
+  guard_or_gate_contact: string;
   vendor_hours: string;
 }
 

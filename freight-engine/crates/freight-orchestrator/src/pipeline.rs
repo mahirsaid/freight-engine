@@ -356,9 +356,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
-
     use carrier_gateway::dispatch::{DispatchConfirmation, DispatchPort, DispatchRequest};
     use carrier_gateway::error::CarrierError;
     use carrier_gateway::quote::{QuoteOffer, QuotePort, QuoteRequest};
@@ -374,6 +371,9 @@ mod tests {
     use site_eval::error::SiteError;
     use site_eval::port::{DestinationAddress, GeoHazardPort, RawGeoSignals, RdiKind};
     use site_eval::qualifier::SiteOverrideInput;
+    use std::collections::HashMap;
+    
+    use std::sync::{Arc, Mutex};
 
     use super::{
         execute_checkout, generate_locked_quotes, CheckoutOutcome, CheckoutRequest,
@@ -384,7 +384,34 @@ mod tests {
         LockedQuoteSnapshot, PaymentAuthRequest, PaymentAuthResult, PaymentClientPort,
         QuoteStorePort,
     };
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+    struct FakeDeps {
+        reject_dispatch: AtomicBool,
+        capture_calls: AtomicUsize,
+        void_calls: AtomicUsize,
+        audit_calls: AtomicUsize,
+    }
+
+    impl FakeDeps {
+        fn new() -> Self {
+            Self {
+                reject_dispatch: AtomicBool::new(false),
+                capture_calls: AtomicUsize::new(0),
+                void_calls: AtomicUsize::new(0),
+                audit_calls: AtomicUsize::new(0),
+            }
+        }
+
+        fn with_rejected_dispatch() -> Self {
+            Self {
+                reject_dispatch: AtomicBool::new(true),
+                capture_calls: AtomicUsize::new(0),
+                void_calls: AtomicUsize::new(0),
+                audit_calls: AtomicUsize::new(0),
+            }
+        }
+    }
     struct MockGeo {
         signals: RawGeoSignals,
     }

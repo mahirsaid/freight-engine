@@ -127,40 +127,41 @@ export default function OverrideForms({
         </div>
       )}
 
-      {useGateOverride && (
+  {useGateOverride && (
         <div className="grid grid-cols-1 gap-3 border-t border-slate-800 pt-3 md:grid-cols-4">
-          <div>
-            <label className="mb-1 block text-xs text-slate-400">
-              Service Gate Clearance (in) — 168&quot; = 14ft
+          <div className="flex items-end pb-1.5">
+            <label className="flex items-center gap-2 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={gate.has_unobstructed_service_gate}
+                onChange={(e) =>
+                  onGateChange({
+                    ...gate,
+                    has_unobstructed_service_gate: e.target.checked,
+                  })
+                }
+              />
+              Unobstructed Service Gate (14&apos;+ clear)
             </label>
-            <input
-              type="number"
-              value={gate.service_gate_clearance_inches}
-              onChange={(e) =>
-                onGateChange({
-                  ...gate,
-                  service_gate_clearance_inches: Number(e.target.value) || 0,
-                })
-              }
-              className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs"
-            />
           </div>
           <div className="flex items-end pb-1.5">
             <label className="flex items-center gap-2 text-xs text-slate-300">
               <input
                 type="checkbox"
-                checked={gate.hoa_allows_53ft_semi}
-                onChange={(e) => onGateChange({ ...gate, hoa_allows_53ft_semi: e.target.checked })}
+                checked={gate.allows_53ft_semi}
+                onChange={(e) =>
+                  onGateChange({ ...gate, allows_53ft_semi: e.target.checked })
+                }
               />
               HOA Allows 53&apos; Semi
             </label>
           </div>
           <div>
-            <label className="mb-1 block text-xs text-slate-400">Gate Code / Guard Phone</label>
+            <label className="mb-1 block text-xs text-slate-400">Guard / Gate Contact</label>
             <input
-              value={gate.gate_code_or_guard_phone}
+              value={gate.guard_or_gate_contact}
               onChange={(e) =>
-                onGateChange({ ...gate, gate_code_or_guard_phone: e.target.value })
+                onGateChange({ ...gate, guard_or_gate_contact: e.target.value })
               }
               placeholder="#4421 / 305-555-0144"
               className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs"

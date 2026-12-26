@@ -171,3 +171,28 @@ fn from_hex_nibble(b: u8) -> Option<u8> {
         _ => None,
     }
 }
+#[cfg(test)]
+mod hash_helper_tests {
+    use argon2::password_hash::SaltString;
+    use argon2::{Argon2, PasswordHasher};
+    use rand_core::OsRng;
+
+    #[test]
+    #[ignore = "run manually with DEV_PW env var to mint DEV_SETTINGS_PASSWORD_HASH"]
+    fn print_dev_password_hash() -> Result<(), Box<dyn std::error::Error>> {
+        let pw = std::env::var("DEV_PW")
+            .map_err(|_| "set DEV_PW in the environment before running this helper")?;
+        if pw.trim().is_empty() {
+            return Err("DEV_PW must not be empty".into());
+        }
+
+        let salt = SaltString::generate(&mut OsRng);
+        let phc = Argon2::default()
+            .hash_password(pw.as_bytes(), &salt)
+            .map_err(|e| format!("argon2 hash failed: {e}"))?
+            .to_string();
+
+        println!("DEV_SETTINGS_PASSWORD_HASH={phc}");
+        Ok(())
+    }
+}

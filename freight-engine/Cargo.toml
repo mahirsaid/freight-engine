@@ -42,3 +42,5 @@ aes-gcm = { version = "0.11.1", features = ["getrandom"] }
 base64 = "0.23.1"
 arc-swap = "1.9.5"
 argon2 = "0.5.3"
+redis = { version = "0.27", features = ["tokio-comp", "connection-manager"] }
+async-trait = "0.1"

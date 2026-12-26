@@ -205,8 +205,53 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     });
+    // Read-only pool (catalog_readonly) + Write pool (catalog_writer) + Valkey
+let catalog_read_url = std::env::var("CATALOG_READ_DATABASE_URL")
+    .expect("CATALOG_READ_DATABASE_URL must be set");
+let catalog_write_url = std::env::var("CATALOG_WRITE_DATABASE_URL")
+    .expect("CATALOG_WRITE_DATABASE_URL must be set");
+let valkey_url = std::env::var("VALKEY_URL")
+    .expect("VALKEY_URL must be set");
 
-    let router = build_router(state);
+tracing::info!("connecting to catalog read/write pools and valkey...");
+let catalog_read_pool = sqlx::postgres::PgPoolOptions::new()
+    .acquire_timeout(Duration::from_secs(5))
+    .connect(&catalog_read_url)
+    .await?;
+tracing::info!("catalog_read_pool connected");
+
+let catalog_write_pool = sqlx::postgres::PgPoolOptions::new()
+    .acquire_timeout(Duration::from_secs(5))
+    .connect(&catalog_write_url)
+    .await?;
+tracing::info!("catalog_write_pool connected");
+
+let valkey_client = redis::Client::open(valkey_url)?;
+let valkey_conn = tokio::time::timeout(
+    Duration::from_secs(5),
+    redis::aio::ConnectionManager::new(valkey_client),
+)
+.await
+.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "Valkey connection timed out (check VALKEY_URL / 127.0.0.1:6379)"))??;
+tracing::info!("valkey connected");
+let catalog_store = std::sync::Arc::new(
+    freight_adapters::catalog_store::ParadeDbValkeyCatalog::new(
+        catalog_read_pool,
+        catalog_write_pool,
+        valkey_conn,
+    ),
+);
+
+let catalog_state = freight_api::catalog::CatalogApiState {
+    catalog: catalog_store,
+    admin_token: std::env::var("FREIGHT_ADMIN_TOKEN").unwrap_or_default(),
+};
+
+// Merge into your existing Axum Router:
+// .merge(freight_api::catalog::catalog_router(catalog_state))
+
+    let router = build_router(state)
+        .merge(freight_api::catalog::catalog_router(catalog_state));
     let listener = TcpListener::bind(cfg.bind_addr).await?;
     tracing::info!(addr = %cfg.bind_addr, "freight delivery engine listening");
 

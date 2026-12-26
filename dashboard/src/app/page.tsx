@@ -1,5 +1,7 @@
 
 "use client";
+import { CatalogSearch, type CatalogItemDto } from "@/components/CatalogSearch";
+import DevApiSettings from "@/components/DevApiSettings";
 import SettingsBlueprint from "@/components/SettingsBlueprint";
 import OverrideForms, { buildSiteOverridePayload } from "@/components/OverrideForms";
 import type { ConstructionOverride, GateOverride } from "@/types/freight";
@@ -85,6 +87,7 @@ export default function DashboardPage() {
   const [siteOverrideMode, setSiteOverrideMode] = useState<
   "NoneProvided" | "ConfirmedFinishedResidential" | "ActiveConstruction"
 >("NoneProvided");
+
 const [constructionOverride, setConstructionOverride] = useState<ConstructionOverride>({
   turnaround: "DriveThrough",
   ground_surface: "Paved",
@@ -93,9 +96,9 @@ const [constructionOverride, setConstructionOverride] = useState<ConstructionOve
 });
 const [useGateOverride, setUseGateOverride] = useState(false);
 const [gateOverride, setGateOverride] = useState<GateOverride>({
-  service_gate_clearance_inches: 168,
-  hoa_allows_53ft_semi: true,
-  gate_code_or_guard_phone: "#4421 / 305-555-0144",
+  has_unobstructed_service_gate: true,
+  allows_53ft_semi: true,
+  guard_or_gate_contact: "#4421 / 305-555-0144",
   vendor_hours: "08:00-17:00 M-F",
 });
 
@@ -118,7 +121,41 @@ const [gateOverride, setGateOverride] = useState<GateOverride>({
     site_or_gate_contact: "407-555-0199",
     delivery_window: "08:00-16:00 EST",
   });
+function handleSelectCatalogItem(item: CatalogItemDto) {
+    let form: CargoForm = "PalletizedBulkStone";
+    let packaging: PackagingKind = "BandedRigidPallet";
+    let tareWeight = 150;
+    let maxPiece = { length_in: 48, width_or_thickness_in: 40, height_in: 42 };
+    let defaultUnits = 150;
 
+    if (item.handling_class === "SLAB_VERTICAL") {
+      form = "FullSlab";
+      packaging = "SteelAFrame";
+      tareWeight = 1600;
+      maxPiece = { length_in: 120, width_or_thickness_in: 2, height_in: 70 };
+      defaultUnits = 450;
+    } else if (item.handling_class === "CRATED_FRAGILE") {
+      form = "CratedTileOrMosaic";
+      packaging = "Ispm15HorizontalCrate";
+      tareWeight = 250;
+      maxPiece = { length_in: 48, width_or_thickness_in: 40, height_in: 36 };
+      defaultUnits = 150;
+    }
+
+    setCart([
+      {
+        line_id: 1,
+        form,
+        packaging,
+        quantity: 1,
+        net_weight_lbs: Math.max(100, Math.round(item.weight_lbs_unit * defaultUnits)),
+        tare_weight_lbs: tareWeight,
+        max_piece: maxPiece,
+      },
+    ]);
+    setQuoteOutcome(null);
+    setErrorMsg(null);
+  }
   const refreshOpsStatus = useCallback(async () => {
     setStatusLoading(true);
     try {
@@ -489,7 +526,7 @@ gate_override: useGateOverride ? gateOverride : null,
                 ))}
               </div>
             </section>
-
+<CatalogSearch onSelectItem={handleSelectCatalogItem} />
             {/* Step 2: Origin, Destination & Site Qualification */}
             <section className="rounded-xl border border-slate-800 bg-slate-900 p-5">
               <h2 className="mb-4 text-lg font-semibold text-white">
@@ -879,6 +916,8 @@ gate_override: useGateOverride ? gateOverride : null,
               </div>
             </section>
             <SettingsBlueprint />
+            {/* 4. Password-Protected Dev API & Encrypted Provider Settings */}
+            <DevApiSettings />
           </div>
         )}
       </main>
